@@ -54,6 +54,8 @@ rg 'version:|url:|EODHDQueryKey|api_token' .cache/eodhd-openapi/openapi.yaml
 curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/eod_ticker.yaml
 curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/fundamentals_ticker.yaml
 curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/news.yaml
+curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/sentiments.yaml
+curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/news-word-weights.yaml
 curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/main/paths/macro-indicator_country.yaml
 ```
 
@@ -120,6 +122,8 @@ News and sentiment:
 uv run python scripts/eodhd.py news --symbol AAPL.US --limit 20
 uv run python scripts/eodhd.py news --tag earnings --limit 20
 uv run python scripts/eodhd.py sentiment AAPL.US MSFT.US --from 2024-01-01
+uv run python scripts/eodhd.py news-weights AAPL.US --from 2024-01-01 --limit 20
+uv run python scripts/eodhd.py news-analysis AAPL.US --days 90 --news-limit 50
 ```
 
 Calendar events:
@@ -161,12 +165,35 @@ The dossier includes:
 - Full fundamentals
 - Dividends, splits, historical market cap, insider transactions
 - Earnings calendar and earnings trends
-- News and sentiment
+- Raw news, sentiment, word weights, and normalized news analysis
 - RSI, MACD, SMA, EMA, and volatility by default
 - Macro indicators, US economic events, US Treasury yield curve
 - WTI and Brent commodity history by default
 
 Use `--skip-macro` or reduce limits when API call budget matters.
+
+## News processing contract
+
+`stocksnet.news.analyze_news` converts raw EODHD news into a deterministic packet for agents:
+
+- `article_count_raw` and `article_count_deduped` expose duplicate pressure.
+- `event_counts`, `top_catalysts`, and `top_risks` classify earnings, guidance, analyst rating, legal/regulatory, capital return, M&A, product/supply, management/governance, and macro/geopolitical events.
+- `weighted_sentiment` scores recent relevant articles; `sentiment_trend` summarizes `/sentiments` with latest, 5-row average, slope, and count.
+- `word_weights` preserves `/news-word-weights`; if this optional endpoint fails, the error is retained and surfaced as `WORD_WEIGHTS_UNAVAILABLE`.
+- `quality_flags` must constrain confidence. `NO_NEWS_ARTICLES`, `LOW_NEWS_COVERAGE`, and `NO_SENTIMENT_TREND` are not bearish facts by themselves.
+
+The equity dossier stores both raw evidence and derived analysis:
+
+```json
+{
+  "news": {
+    "articles": [],
+    "sentiment": {},
+    "word_weights": {},
+    "analysis": {}
+  }
+}
+```
 
 ## Senior quant workflow guidance
 
@@ -175,7 +202,7 @@ Use EODHD data as inputs to a structured research process:
 - Price: trend, realized volatility, drawdown, liquidity, gap risk, and regime shifts.
 - Fundamentals: revenue growth, margin quality, earnings quality, leverage, dilution, cash conversion, valuation multiples, and analyst revisions.
 - Corporate actions: dividend sustainability, split effects, historical market cap path, insider buying/selling context.
-- News/sentiment: event clustering, narrative shift, controversy, earnings call drift, and source freshness.
+- News/sentiment: deduplicate articles, classify catalyst taxonomy, separate article-level impact from aggregate sentiment trend, inspect weighted terms for narrative shift, and cap sizing impact when coverage is thin.
 - Macro: inflation, unemployment, GDP growth, real rates, yield curve level/slope, commodity shocks, and country-level risk.
 - Calendar: earnings dates, ex-dividend dates, split dates, IPO/supply events, and macro release risk.
 - Technicals: use as risk/timing overlays, not as standalone signal proof.

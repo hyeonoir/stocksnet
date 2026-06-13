@@ -1,0 +1,57 @@
+{
+  "rss_sources": [
+    {
+      "source_id": "nvidia_newsroom",
+      "publisher": "NVIDIA Newsroom",
+      "url": "https://nvidianews.nvidia.com/rss",
+      "trust_tier": "primary_official",
+      "access_method": "rss",
+      "entity_hints": ["NVDA", "NVDA.US"],
+      "tags": ["company_official", "semiconductors", "ai"]
+    },
+    {
+      "source_id": "nvidia_blog",
+      "publisher": "NVIDIA Blog",
+      "url": "https://blogs.nvidia.com/feed/",
+      "trust_tier": "primary_official",
+      "access_method": "rss",
+      "entity_hints": ["NVDA", "NVDA.US"],
+      "tags": ["company_official", "technology", "ai"]
+    },
+    {
+      "source_id": "apple_newsroom",
+      "publisher": "Apple Newsroom",
+      "url": "https://www.apple.com/newsroom/rss-feed.rss",
+      "trust_tier": "primary_official",
+      "access_method": "rss",
+      "entity_hints": ["AAPL", "AAPL.US"],
+      "tags": ["company_official", "consumer_technology"]
+    },
+    {
+      "source_id": "federal_reserve_press_monetary",
+      "publisher": "Federal Reserve Board",
+      "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+      "trust_tier": "primary_official",
+      "access_method": "rss",
+      "entity_hints": ["GLOBAL_MACRO"],
+      "tags": ["macro", "rates", "fed"]
+    },
+    {
+      "source_id": "federal_reserve_press_all",
+      "publisher": "Federal Reserve Board",
+      "url": "https://www.federalreserve.gov/feeds/press_all.xml",
+      "trust_tier": "primary_official",
+      "access_method": "rss",
+      "entity_hints": ["GLOBAL_MACRO"],
+      "tags": ["macro", "fed"]
+    }
+  ],
+  "subreddits": ["wallstreetbets", "stocks", "investing"],
+  "global_news_queries": [
+    "Federal Reserve interest rates inflation",
+    "S&P 500 earnings GDP economic outlook",
+    "geopolitical risk trade war sanctions",
+    "central bank policy ECB BOJ Bank of England",
+    "oil commodities supply chain energy"
+  ]
+}

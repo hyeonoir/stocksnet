@@ -21,6 +21,8 @@ from urllib3.util.retry import Retry
 
 BASE_URL = "https://eodhd.com/api"
 ROOT_DIR = Path(__file__).resolve().parents[1]
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 ENV_PATH = ROOT_DIR / ".env"
 console = Console()
 
@@ -83,6 +85,30 @@ def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
     if not response.ok:
         print_http_error(response)
         raise SystemExit(1)
+    try:
+        return response.json()
+    except requests.JSONDecodeError:
+        return {"raw": response.text}
+
+
+def api_get_optional(path: str, params: dict[str, Any] | None = None) -> Any:
+    query = {key: value for key, value in (params or {}).items() if value is not None}
+    query.setdefault("api_token", api_token())
+    query.setdefault("fmt", "json")
+    url = f"{os.environ.get('EODHD_BASE_URL', BASE_URL)}{path if path.startswith('/') else '/' + path}"
+    try:
+        response = CLIENT.get(url, params=query, timeout=30)
+    except requests.RequestException as exc:
+        return {"error": {"path": path, "message": str(exc)}}
+    if not response.ok:
+        return {
+            "error": {
+                "path": path,
+                "status_code": response.status_code,
+                "reason": response.reason,
+                "body_excerpt": response.text[:1000],
+            }
+        }
     try:
         return response.json()
     except requests.JSONDecodeError:
@@ -227,6 +253,39 @@ def command_sentiment(args: argparse.Namespace) -> None:
     print_json(api_get("/sentiments", {"s": ",".join(symbols(args.tickers)), "from": args.from_date, "to": args.to_date}))
 
 
+def command_news_weights(args: argparse.Namespace) -> None:
+    print_json(
+        api_get(
+            "/news-word-weights",
+            {
+                "s": args.ticker,
+                "filter[date_from]": args.from_date,
+                "filter[date_to]": args.to_date,
+                "page[limit]": args.limit,
+            },
+        )
+    )
+
+
+def command_news_analysis(args: argparse.Namespace) -> None:
+    from stocksnet.news import analyze_news
+
+    from_date = args.from_date or default_from(args.days)
+    to_date = args.to_date or date.today().isoformat()
+    articles = api_get("/news", {"s": args.ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    sentiment = api_get("/sentiments", {"s": args.ticker, "from": from_date, "to": to_date})
+    word_weights = api_get_optional(
+        "/news-word-weights",
+        {
+            "s": args.ticker,
+            "filter[date_from]": from_date,
+            "filter[date_to]": to_date,
+            "page[limit]": args.news_word_limit,
+        },
+    )
+    print_json(analyze_news(args.ticker, articles, sentiment, word_weights, to_date).to_dict())
+
+
 def command_calendar(args: argparse.Namespace) -> None:
     if args.kind == "trends":
         payload = api_get("/calendar/trends", {"symbols": ",".join(symbols(args.symbols or []))})
@@ -289,9 +348,23 @@ def command_screener(args: argparse.Namespace) -> None:
 
 
 def command_equity_dossier(args: argparse.Namespace) -> None:
+    from stocksnet.news import analyze_news
+
     from_date = args.from_date or default_from(args.days)
     to_date = args.to_date or date.today().isoformat()
     ticker = args.ticker
+    news_articles = api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    news_sentiment = api_get("/sentiments", {"s": ticker, "from": from_date, "to": to_date})
+    news_word_weights = api_get_optional(
+        "/news-word-weights",
+        {
+            "s": ticker,
+            "filter[date_from]": from_date,
+            "filter[date_to]": to_date,
+            "page[limit]": args.news_word_limit,
+        },
+    )
+    news_analysis = analyze_news(ticker, news_articles, news_sentiment, news_word_weights, to_date).to_dict()
     payload: dict[str, Any] = {
         "metadata": {
             "ticker": ticker,
@@ -320,8 +393,10 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
             "trends": api_get("/calendar/trends", {"symbols": ticker}),
         },
         "news": {
-            "articles": api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit}),
-            "sentiment": api_get("/sentiments", {"s": ticker, "from": from_date, "to": to_date}),
+            "articles": news_articles,
+            "sentiment": news_sentiment,
+            "word_weights": news_word_weights,
+            "analysis": news_analysis,
         },
         "technical": {
             function_name: api_get(f"/technical/{ticker}", {"function": function_name, "period": args.technical_period, "from": from_date, "to": to_date, "order": "d"})
@@ -425,6 +500,22 @@ def build_parser() -> argparse.ArgumentParser:
     sentiment.add_argument("--to", dest="to_date")
     sentiment.set_defaults(func=command_sentiment)
 
+    news_weights = subparsers.add_parser("news-weights", help="Get top weighted news words for a ticker")
+    news_weights.add_argument("ticker")
+    news_weights.add_argument("--from", dest="from_date")
+    news_weights.add_argument("--to", dest="to_date")
+    news_weights.add_argument("--limit", type=int, default=20)
+    news_weights.set_defaults(func=command_news_weights)
+
+    news_analysis = subparsers.add_parser("news-analysis", help="Fetch and normalize news, sentiment, and word weights")
+    news_analysis.add_argument("ticker")
+    news_analysis.add_argument("--from", dest="from_date")
+    news_analysis.add_argument("--to", dest="to_date")
+    news_analysis.add_argument("--days", type=int, default=90)
+    news_analysis.add_argument("--news-limit", type=int, default=50)
+    news_analysis.add_argument("--news-word-limit", type=int, default=20)
+    news_analysis.set_defaults(func=command_news_analysis)
+
     calendar = subparsers.add_parser("calendar", help="Get earnings, dividends, IPOs, splits, or trends calendar")
     calendar.add_argument("kind", choices=("earnings", "dividends", "ipos", "splits", "trends"))
     calendar.add_argument("--symbols", nargs="*")
@@ -492,6 +583,7 @@ def build_parser() -> argparse.ArgumentParser:
     dossier.add_argument("--period", choices=("d", "w", "m"), default="d")
     dossier.add_argument("--v11", action="store_true")
     dossier.add_argument("--news-limit", type=int, default=20)
+    dossier.add_argument("--news-word-limit", type=int, default=20)
     dossier.add_argument("--insider-limit", type=int, default=100)
     dossier.add_argument("--technical-functions", nargs="*", default=["rsi", "macd", "sma", "ema", "volatility"])
     dossier.add_argument("--technical-period", type=int, default=50)

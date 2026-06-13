@@ -1,0 +1,115 @@
+# Structured Advisory Agent Architecture
+
+This project now has a read-only advisory layer inspired by TradingAgents, but
+adapted for `stocksnet` data sources and safer quant workflow boundaries.
+
+The first implementation is deterministic:
+
+- No LLM calls.
+- No order placement.
+- No direct use of secrets outside the existing data CLIs.
+- Every final decision requires human approval.
+
+## CLI
+
+Analyze from saved JSON evidence:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US \
+  --dossier-json /path/to/eodhd-dossier.json \
+  --portfolio-json /path/to/toss-portfolio.json
+```
+
+Fetch EODHD evidence live:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd
+```
+
+Fetch EODHD plus Toss portfolio live:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-portfolio
+```
+
+Fetch EODHD plus Fed/FRED macro evidence:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fed-year 2026
+```
+
+Markdown output:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --format markdown
+```
+
+Merge supplemental news sources:
+
+```bash
+uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit gdelt sec rss --output data/nvda-news-bundle.json
+uv run python scripts/advisor.py analyze NVDA.US --fetch-eodhd --news-json data/nvda-news-bundle.json
+```
+
+## Decision Flow
+
+The implementation in [stocksnet/advisory.py](/Users/hyeon/projects/stocksnet/stocksnet/advisory.py) creates the same kind of structured role packets that Codex subagents should return later:
+
+1. `data_quality`
+2. `macro_fed`
+3. `price_technical_liquidity`
+4. `fundamental_valuation`
+5. `news_event`
+6. `portfolio_risk`
+7. `red_team`
+
+`news_event` consumes `news.analysis` when the EODHD dossier already contains it. Otherwise it derives the same structure from raw `news.articles`, `news.sentiment`, and `news.word_weights` through [stocksnet/news.py](/Users/hyeon/projects/stocksnet/stocksnet/news.py). The packet intentionally treats low coverage and missing sentiment trend as evidence-quality limits, not as directional signals.
+
+Supplemental source bundles from [scripts/news_sources.py](/Users/hyeon/projects/stocksnet/scripts/news_sources.py) can be merged through `--news-json`, `--fetch-news-sources`, or `--manual-news-json`. These bundles preserve source labels, publisher, source type, and trust tier before the final deterministic news analysis is recomputed.
+
+The final object is a `PortfolioDecision` with:
+
+- `rating`: `Buy`, `Overweight`, `Hold`, `Underweight`, or `Sell`
+- `action`: `increase`, `maintain`, `reduce`, `exit`, or `avoid`
+- `position_delta_pct`
+- `max_position_pct`
+- `risk_controls`
+- `confidence`
+- `requires_human_approval`
+- role-level `packets`
+
+## Codex Subagents
+
+Project-scoped custom agents live under [.codex/agents](/Users/hyeon/projects/stocksnet/.codex/agents).
+
+When starting from a natural-language request, generate a ready-to-use prompt:
+
+```bash
+uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
+```
+
+Use a prompt like:
+
+```text
+Use Codex subagents for this advisory review. Spawn:
+- data_quality_quant
+- macro_fed_quant
+- price_technical_quant
+- fundamental_valuation_quant
+- news_event_quant
+- portfolio_risk_quant
+- red_team_quant
+
+Wait for all results, then use portfolio_cio_quant to synthesize a final advisory decision. Do not place orders.
+```
+
+## Quant Safety Rules
+
+- A data-quality failure blocks new exposure.
+- Technical signals are timing and risk overlays, not standalone alpha.
+- Fed/FRED official data should be the policy-regime source of truth; EODHD macro and news are supporting layers.
+- Fundamentals must not be used in backtests unless filing availability is known.
+- News and sentiment can inform catalyst risk but should not dominate sizing; duplicate pressure, article coverage, and sentiment availability cap confidence.
+- Portfolio risk can override single-name conviction.
+- Red-team objections reduce confidence and may force `Hold` or `avoid`.
+- Final output is advisory only; orders remain outside this layer.

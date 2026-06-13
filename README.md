@@ -47,7 +47,7 @@ uv run python scripts/toss_invest.py candles 005930 --interval 1d --count 30
 
 ## EODHD 리서치 데이터
 
-`.env`에 `EODHD_API_KEY`가 있으면 EODHD의 가격, 펀더멘털, 매크로, 뉴스/센티먼트 데이터를 조회할 수 있습니다.
+`.env`에 `EODHD_API_KEY`가 있으면 EODHD의 가격, 펀더멘털, 매크로, 뉴스/센티먼트/word-weight 데이터를 조회하고 뉴스 분석 패킷을 만들 수 있습니다.
 
 ```bash
 uv run python scripts/eodhd.py quote AAPL.US MSFT.US
@@ -55,10 +55,65 @@ uv run python scripts/eodhd.py eod AAPL.US --from 2024-01-01
 uv run python scripts/eodhd.py fundamentals AAPL.US --filter Highlights
 uv run python scripts/eodhd.py macro USA --indicators gdp_growth_annual inflation_consumer_prices_annual unemployment_total_percent
 uv run python scripts/eodhd.py news --symbol AAPL.US --limit 20
+uv run python scripts/eodhd.py news-analysis AAPL.US --days 90 --news-limit 50
 uv run python scripts/eodhd.py equity-dossier AAPL.US --days 365
 ```
 
 에이전트 최적화 문서는 [docs/eodhd-agent.md](/Users/hyeon/projects/stocksnet/docs/eodhd-agent.md)를 참고하세요.
+
+## 확장 뉴스 소스와 수동 입력
+
+`TradingAgents`의 Alpha Vantage, Yahoo/yfinance, StockTwits, Reddit 접근 아이디어를 `stocksnet`의 표준 뉴스 분석 스키마로 통합하는 보조 CLI가 있습니다. EODHD 외에도 GDELT, SEC EDGAR, 공식 RSS, 수동 JSON/JSONL 입력을 같은 `news.analysis`로 합칠 수 있습니다.
+
+```bash
+uv run python scripts/news_sources.py list-sources
+uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit gdelt sec rss --days 14 --output data/nvda-news-bundle.json
+uv run python scripts/news_sources.py manual-template NVDA.US
+uv run python scripts/advisor.py analyze NVDA.US --fetch-eodhd --news-json data/nvda-news-bundle.json
+```
+
+운영 설명은 [docs/news-sources.md](/Users/hyeon/projects/stocksnet/docs/news-sources.md)를 참고하세요.
+
+## Fed/FRED 매크로 데이터
+
+`.env`에 `FRED_API_KEY`가 있으면 FRED 시계열과 Federal Reserve 공식 FOMC 문서를 수집할 수 있습니다.
+
+```bash
+uv run python scripts/fed.py fred-series FEDFUNDS DGS2 DGS10 T10Y2Y --from 2024-01-01
+uv run python scripts/fed.py fomc-docs --year 2026
+uv run python scripts/fed.py fed-dossier --as-of 2026-06-13 --from 2025-06-13 --year 2026
+```
+
+어드바이저리 CLI에서 함께 사용:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fed-year 2026
+```
+
+운영 설명은 [docs/fed-agent.md](/Users/hyeon/projects/stocksnet/docs/fed-agent.md)를 참고하세요.
+
+## 구조화 투자 어드바이저리
+
+`TradingAgents`의 장점 중 구조화 출력, 데이터 품질 게이트, 역할별 evidence packet, 포트폴리오 리스크 게이트를 우선 반영한 read-only 어드바이저리 CLI가 있습니다.
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd
+uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fetch-portfolio --format markdown
+```
+
+저장된 JSON 증거를 사용하려면:
+
+```bash
+uv run python scripts/advisor.py analyze AAPL.US --dossier-json dossier.json --portfolio-json portfolio.json
+```
+
+자연어 요청을 Codex subagent 토론으로 연결하려면:
+
+```bash
+uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
+```
+
+Codex subagent 역할 정의는 `.codex/agents/`에 있으며, 운영 설명은 [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md)를 참고하세요. 이 레이어는 주문을 실행하지 않으며 모든 최종 판단은 `requires_human_approval=true`입니다.
 
 ## 문제 해결
 

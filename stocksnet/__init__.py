@@ -1,0 +1,1 @@
+"""Stocksnet advisory primitives."""
