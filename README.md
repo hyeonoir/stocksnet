@@ -107,13 +107,19 @@ uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fet
 uv run python scripts/advisor.py analyze AAPL.US --dossier-json dossier.json --portfolio-json portfolio.json
 ```
 
-자연어 요청을 Codex subagent 토론으로 연결하려면:
+자연어 요청을 프로젝트 어드바이저리 워크플로우로 연결하려면:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
 ```
 
-Codex subagent 역할 정의는 `.codex/agents/`에 있으며, 운영 설명은 [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md)를 참고하세요. 이 레이어는 주문을 실행하지 않으며 모든 최종 판단은 `requires_human_approval=true`입니다.
+사용자가 병렬 에이전트 실행이나 에이전트 토론을 명시적으로 요청한 경우에만 subagent 도구 사용 프롬프트를 생성하세요:
+
+```bash
+uv run python scripts/agent_prompt.py "인텔 투자 의견을 병렬 에이전트 토론으로 제시" --parallel-subagents
+```
+
+Codex subagent 역할 정의는 `.codex/agents/`에 있으며, 운영 설명은 [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md)를 참고하세요. 일반 투자 의견 요청은 `scripts/advisor.py` 결과를 바탕으로 같은 역할을 직렬 시뮬레이션합니다. 이 레이어는 주문을 실행하지 않으며 모든 최종 판단은 `requires_human_approval=true`입니다.
 
 ## 문제 해결
 

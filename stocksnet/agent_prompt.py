@@ -22,6 +22,24 @@ TICKER_ALIASES = {
 }
 
 
+PARALLEL_AGENT_TRIGGERS = (
+    "subagent",
+    "subagents",
+    "parallel agent",
+    "parallel agents",
+    "codex subagent",
+    "codex subagents",
+    "병렬 에이전트",
+    "병렬 agent",
+    "병렬 실행",
+    "역할군을 나눠",
+    "역할을 나눠",
+    "독립 컨텍스트",
+    "에이전트 토론",
+    "agent debate",
+)
+
+
 def infer_ticker(text: str) -> str | None:
     normalized = text.strip()
     lowered = normalized.lower()
@@ -36,10 +54,43 @@ def infer_ticker(text: str) -> str | None:
     return f"{symbol}.{suffix}" if suffix else f"{symbol}.US"
 
 
-def build_codex_prompt(request: str, ticker: str | None = None) -> str:
+def requests_parallel_agents(text: str) -> bool:
+    lowered = text.lower()
+    return any(trigger in lowered for trigger in PARALLEL_AGENT_TRIGGERS)
+
+
+def build_codex_prompt(
+    request: str,
+    ticker: str | None = None,
+    parallel_subagents: bool | None = None,
+) -> str:
     resolved = ticker or infer_ticker(request)
     if not resolved:
         raise ValueError("Could not infer ticker. Pass --ticker explicitly.")
+    use_parallel = requests_parallel_agents(request) if parallel_subagents is None else parallel_subagents
+    role_step = (
+        """3. 사용자가 병렬 subagent 실행을 명시적으로 요청했으므로 Codex subagent 도구를 사용할 수 있다. 단, 데이터 수집은 메인 컨텍스트에서 한 번만 수행하고 같은 JSON evidence를 각 역할에 공유한다. 각 subagent가 EODHD, Fed/FRED, 뉴스, 포트폴리오 API를 중복 호출하지 않게 한다. 다음 역할을 독립 컨텍스트로 실행한다:
+   - data_quality_quant
+   - macro_fed_quant
+   - price_technical_quant
+   - fundamental_valuation_quant
+   - news_event_quant
+   - portfolio_risk_quant
+   - red_team_quant
+
+4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다."""
+        if use_parallel
+        else """3. 사용자가 병렬 subagent 실행을 명시적으로 요청하지 않았으므로 subagent 도구를 호출하지 않는다. 대신 단일 컨텍스트에서 같은 JSON evidence를 재사용해 다음 역할을 직렬로 시뮬레이션한다:
+   - data_quality_quant
+   - macro_fed_quant
+   - price_technical_quant
+   - fundamental_valuation_quant
+   - news_event_quant
+   - portfolio_risk_quant
+   - red_team_quant
+
+4. 각 역할은 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 외부 API와 웹 검색은 중복 호출하지 않는다."""
+    )
     return f"""사용자 요청: {request}
 
 목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {resolved}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다.
@@ -63,16 +114,7 @@ uv run python scripts/advisor.py analyze {resolved} \\
   --format json
 ```
 
-3. Codex subagents를 사용할 수 있으면 다음 역할을 독립 컨텍스트로 실행한다:
-   - data_quality_quant
-   - macro_fed_quant
-   - price_technical_quant
-   - fundamental_valuation_quant
-   - news_event_quant
-   - portfolio_risk_quant
-   - red_team_quant
-
-4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다.
+{role_step}
 
 5. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 종합한다:
    - rating: Buy/Overweight/Hold/Underweight/Sell 중 하나

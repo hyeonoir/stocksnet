@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a Codex subagent prompt for a natural-language stock request."""
+"""Generate a Codex advisory prompt for a natural-language stock request."""
 
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ def command_prompt(args: argparse.Namespace) -> None:
             raise SystemExit("Could not infer ticker. Pass --ticker.")
         print(ticker)
         return
-    print(build_codex_prompt(request, ticker))
+    parallel_subagents = True if args.parallel_subagents else None
+    print(build_codex_prompt(request, ticker, parallel_subagents=parallel_subagents))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -30,6 +31,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("request", nargs="+", help="Natural-language request, e.g. '인텔 투자 의견 제시'")
     parser.add_argument("--ticker", help="Explicit ticker override, e.g. INTC.US")
     parser.add_argument("--print-ticker", action="store_true", help="Only print inferred ticker")
+    parser.add_argument(
+        "--parallel-subagents",
+        action="store_true",
+        help="Generate a prompt that may use Codex subagents; use only after the user explicitly requested parallel agents.",
+    )
     parser.set_defaults(func=command_prompt)
     return parser
 
