@@ -1,0 +1,7 @@
+.cache/
+.venv/
+.ruff_cache/
+.env
+__pycache__/
+*.py[cod]
+.DS_Store
