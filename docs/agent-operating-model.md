@@ -61,6 +61,7 @@ Main context responsibilities:
 
 - Resolve ticker identity.
 - Collect EODHD, Fed/FRED, news, and portfolio evidence once.
+- Save run artifacts under `data/advisory-runs/` when producing advisory or discovery work, including discovery JSON, candidate advisory JSON, and available subagent review notes.
 - Strip secrets and avoid printing private payloads.
 - Provide shared JSON evidence to specialists.
 - Own final synthesis and user-facing answer.
@@ -70,11 +71,13 @@ Subagent responsibilities:
 - Stay within the assigned role.
 - Review shared evidence and data gaps.
 - Return stance, confidence, evidence, risks, and missing data.
+- Preserve useful qualitative judgment. Structured fields are audit summaries, not a replacement for citing source evidence, objections, and uncertainty in prose.
 - Avoid final portfolio action unless the role is `portfolio_cio_quant`.
 
 ## Data And Safety Boundaries
 
 - Missing data is not bullish or bearish.
+- Source failures and weak attribution cap confidence and claim scope, but they do not prohibit an evidence-limited opinion.
 - News sentiment is catalyst context, not a price forecast.
 - Technicals are timing and risk overlays, not standalone alpha.
 - Fundamentals must not be used for historical claims unless filing availability is known.

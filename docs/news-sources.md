@@ -72,6 +72,7 @@ Discover candidate stocks from all configured source flows:
 ```bash
 uv run python scripts/news_sources.py discover \
   --sources all \
+  --request "지금 당장 투자할만한 AI / 반도체 / 인프라 종목을 추천해주세요" \
   --output data/discovery.json
 ```
 
@@ -86,6 +87,8 @@ uv run python scripts/news_sources.py discover \
 ```
 
 Discovery scoring applies source weights, trust-tier weights, and time decay. By default it validates top candidates with yfinance quote metadata and keeps only equities. Use `--asset-scope equity_or_etf` for ETFs or `--asset-scope all` for every detected instrument.
+
+When a natural-language request contains themes, pass it through `--request` or set `--theme` explicitly. The bundle records inferred themes in `metadata.scoring.themes`, annotates each returned candidate with `theme_fit`, and keeps rejected off-theme candidates in `rejected_candidates` with `theme_mismatch` evidence for audit.
 
 ## Telegram
 
@@ -171,6 +174,7 @@ For subscriber-only articles, store your own short summary and URL rather than f
 - Treat social sources as `social_chatter`; they can affect risk awareness but should not dominate sizing.
 - Treat Telegram as a messaging source. Separate official channels, broker research, analyst commentary, and unverified chatter through `trust_tier`.
 - Source-driven discovery defaults to `--min-sources 2 --min-trusted-sources 1`. Treat `single_source`, `social_only`, `no_trusted_source`, and `instrument_unverified` quality flags as gating items, not conclusions.
+- Treat `theme_mismatch` as a discovery rejection unless the user asks to widen the theme.
 - Treat SEC/company/Fed RSS as `primary_official`.
 - Treat missing API keys or source failures as coverage limits, not bearish facts.
 - Prefer registry updates for official RSS feeds. Add code only when a source needs a genuinely different protocol.

@@ -45,6 +45,7 @@ class PortfolioDecision:
     rationale: str
     generated_at: str
     packets: list[EvidencePacket]
+    source_status: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -109,6 +110,7 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
     evidence: list[str] = []
     missing: list[str] = []
     blocked: list[str] = []
+    do_not_use: list[str] = []
 
     metadata_ticker = str(_nested(dossier, "metadata", "ticker") or "").upper()
     if metadata_ticker and metadata_ticker != ticker.upper():
@@ -140,6 +142,26 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
         else:
             evidence.append("No current portfolio holding found for ticker.")
 
+    news = dossier.get("news") if isinstance(dossier.get("news"), dict) else {}
+    source_status = news.get("supplemental_source_status") if isinstance(news.get("supplemental_source_status"), dict) else {}
+    if source_status:
+        ok_sources = []
+        failed_sources = []
+        for source, status in source_status.items():
+            if not isinstance(status, dict):
+                continue
+            if status.get("ok"):
+                count = _number(status.get("count"))
+                ok_sources.append(f"{source}({int(count) if count is not None else 'ok'})")
+            elif status.get("ok") is False:
+                reason = status.get("reason") or status.get("exception_type") or "failed"
+                failed_sources.append(f"{source}: {reason}")
+        if ok_sources:
+            evidence.append("Supplemental source checks passed: " + ", ".join(ok_sources[:8]) + ".")
+        if failed_sources:
+            missing.append("Supplemental source failures: " + "; ".join(failed_sources[:6]) + ".")
+            do_not_use.append("Do not treat failed supplemental sources as evidence that no relevant news or risk exists.")
+
     stance = "neutral"
     confidence = 0.85
     if blocked:
@@ -157,7 +179,7 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
         key_evidence=evidence,
         risks=blocked,
         missing_data=missing,
-        do_not_use_claims=missing + blocked,
+        do_not_use_claims=missing + blocked + do_not_use,
         recommended_weight_impact=-0.08 if blocked else (-0.02 if missing else 0.0),
     )
 
@@ -493,6 +515,18 @@ def news_event_packet(dossier: dict[str, Any]) -> EvidencePacket:
     top_sources = sorted(source_counts.items(), key=lambda item: item[1], reverse=True)[:4]
     if top_sources:
         evidence.append("Top news sources: " + ", ".join(f"{source}={count}" for source, count in top_sources) + ".")
+    unknown_count = int(_number(source_counts.get("unknown")) or 0)
+    social_count = sum(
+        int(_number(count) or 0)
+        for source, count in source_counts.items()
+        if str(source).lower().startswith(("stocktwits", "reddit"))
+    )
+    if unknown_count:
+        missing.append(f"{unknown_count} news articles have unknown source attribution.")
+        confidence = min(confidence, 0.65)
+    if deduped_count and social_count / deduped_count > 0.5:
+        risks.append("News signal is dominated by social sources; use as catalyst color, not valuation evidence.")
+        confidence = min(confidence, 0.65)
 
     trend = analysis.get("sentiment_trend") if isinstance(analysis.get("sentiment_trend"), dict) else {}
     if trend.get("available"):
@@ -708,6 +742,8 @@ def build_decision(
         f"{packet.agent}={packet.stance}/{packet.confidence:.2f}"
         for packet in packets
     )
+    news = dossier.get("news") if isinstance(dossier.get("news"), dict) else {}
+    source_status = news.get("supplemental_source_status") if isinstance(news.get("supplemental_source_status"), dict) else {}
     return PortfolioDecision(
         ticker=ticker,
         rating=rating,
@@ -722,6 +758,7 @@ def build_decision(
         rationale=rationale,
         generated_at=datetime.now(UTC).isoformat(),
         packets=packets,
+        source_status=source_status,
     )
 
 
@@ -742,7 +779,19 @@ def render_markdown(decision: PortfolioDecision) -> str:
     ]
     for item in decision.risk_controls.get("invalidation", []):
         lines.append(f"- Invalidation: {item}")
-    lines += ["", "## Evidence Packets", ""]
+    if decision.source_status:
+        lines += ["", "## Supplemental Source Status", ""]
+        for source, status in decision.source_status.items():
+            if isinstance(status, dict):
+                ok = status.get("ok")
+                count = status.get("count")
+                reason = status.get("reason") or status.get("exception_type")
+                suffix = f", count={count}" if count is not None else ""
+                if reason:
+                    suffix += f", reason={reason}"
+                lines.append(f"- {source}: ok={ok}{suffix}")
+        lines.append("")
+    lines += ["## Evidence Packets", ""]
     for packet in decision.packets:
         lines += [
             f"### {packet.agent}",

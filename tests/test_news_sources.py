@@ -6,6 +6,7 @@ from stocksnet.news_sources import (
     build_discovery_bundle,
     build_news_bundle,
     common_failure_reason,
+    evaluate_theme_fit,
     extract_symbols_from_text,
     fetch_reddit,
     fetch_telegram,
@@ -326,6 +327,110 @@ def test_build_discovery_bundle_scores_candidates(monkeypatch):
     assert bundle["candidates"][0]["trusted_source_count"] == 1
     assert bundle["candidates"][0]["review_priority"] == "high"
     assert bundle["source_status"]["eodhd"]["ok"] is True
+
+
+def test_theme_fit_rejects_weak_article_only_match_for_multi_theme_request():
+    candidate = {
+        "ticker": "SPCX.US",
+        "instrument": {
+            "ok": True,
+            "name": "Space Exploration Technologies",
+            "sector": "Industrials",
+            "industry": "Aerospace & Defense",
+        },
+        "evidence": [
+            {"title": "SpaceX IPO arrives amid AI-driven stock market"},
+            {"title": "Retail-powered debut draws investor attention"},
+        ],
+    }
+
+    fit = evaluate_theme_fit(candidate, ["ai", "semiconductor", "infrastructure"])
+
+    assert fit["matched"] is False
+    assert fit["matched_themes"] == ["ai"]
+    assert "retail-powered" not in " ".join(fit["evidence"])
+    assert any("weak article-keyword" in reason for reason in fit["rejected_reasons"])
+
+
+def test_discovery_request_themes_reject_off_topic_candidates(monkeypatch):
+    def fake_eodhd(from_date, to_date, limit):
+        return {
+            "articles": [
+                {
+                    "date": "2026-06-14T01:00:00+00:00",
+                    "title": "NVIDIA AI accelerators drive data center capex",
+                    "symbols": ["NVDA.US"],
+                    "source": "eodhd",
+                    "publisher": "EODHD",
+                    "source_type": "news_api",
+                    "trust_tier": "market_data_vendor",
+                },
+                {
+                    "date": "2026-06-14T01:05:00+00:00",
+                    "title": "CVS pharmacy update draws investor attention",
+                    "symbols": ["CVS.US"],
+                    "source": "eodhd",
+                    "publisher": "EODHD",
+                    "source_type": "news_api",
+                    "trust_tier": "market_data_vendor",
+                },
+            ],
+            "status": {"ok": True, "count": 2},
+        }
+
+    def fake_stocktwits(limit):
+        return {
+            "articles": [
+                {
+                    "date": "2026-06-14T02:00:00+00:00",
+                    "title": "$NVDA trending on AI infrastructure demand",
+                    "content": "$NVDA",
+                    "symbols": ["NVDA.US"],
+                    "source": "stocktwits_trending_symbols",
+                    "publisher": "StockTwits",
+                    "source_type": "social",
+                    "trust_tier": "social_chatter",
+                },
+                {
+                    "date": "2026-06-14T02:05:00+00:00",
+                    "title": "$CVS trending on healthcare chatter",
+                    "content": "$CVS",
+                    "symbols": ["CVS.US"],
+                    "source": "stocktwits_trending_symbols",
+                    "publisher": "StockTwits",
+                    "source_type": "social",
+                    "trust_tier": "social_chatter",
+                },
+            ],
+            "status": {"ok": True, "count": 2},
+        }
+
+    def fake_validate(candidates, *, asset_scope, limit):
+        instruments = {
+            "NVDA.US": {"ok": True, "quote_type": "EQUITY", "name": "NVIDIA Corporation", "sector": "Technology", "industry": "Semiconductors"},
+            "CVS.US": {"ok": True, "quote_type": "EQUITY", "name": "CVS Health Corporation", "sector": "Healthcare", "industry": "Healthcare Plans"},
+        }
+        for candidate in candidates:
+            candidate["instrument"] = instruments[candidate["ticker"]]
+        return candidates
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd_discovery", fake_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits_discovery", fake_stocktwits)
+    monkeypatch.setattr("stocksnet.news_sources.validate_discovery_instruments", fake_validate)
+
+    bundle = build_discovery_bundle(
+        request="지금 당장 투자할만한 AI / 반도체 / 인프라 종목을 추천해주세요",
+        sources=["eodhd", "stocktwits"],
+        to_date="2026-06-14",
+        min_sources=2,
+    )
+
+    assert bundle["metadata"]["request"].startswith("지금 당장")
+    assert bundle["metadata"]["scoring"]["themes"] == ["ai", "semiconductor", "infrastructure"]
+    assert [candidate["ticker"] for candidate in bundle["candidates"]] == ["NVDA.US"]
+    assert bundle["candidates"][0]["theme_fit"]["matched_themes"]
+    assert [candidate["ticker"] for candidate in bundle["rejected_candidates"]] == ["CVS.US"]
+    assert bundle["source_summary"] == {"ok": ["eodhd", "stocktwits"], "failed": []}
 
 
 def test_build_discovery_bundle_fetches_sources_in_parallel(monkeypatch):

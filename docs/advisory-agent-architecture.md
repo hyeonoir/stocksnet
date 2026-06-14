@@ -67,7 +67,7 @@ The implementation in [stocksnet/advisory.py](/Users/hyeon/projects/stocksnet/st
 
 `news_event` consumes `news.analysis` when the EODHD dossier already contains it. Otherwise it derives the same structure from raw `news.articles`, `news.sentiment`, and `news.word_weights` through [stocksnet/news.py](/Users/hyeon/projects/stocksnet/stocksnet/news.py). The packet intentionally treats low coverage and missing sentiment trend as evidence-quality limits, not as directional signals.
 
-Supplemental source bundles from [scripts/news_sources.py](/Users/hyeon/projects/stocksnet/scripts/news_sources.py) can be merged through `--news-json`, `--fetch-news-sources`, or `--manual-news-json`. These bundles preserve source labels, publisher, source type, and trust tier before the final deterministic news analysis is recomputed.
+Supplemental source bundles from [scripts/news_sources.py](/Users/hyeon/projects/stocksnet/scripts/news_sources.py) can be merged through `--news-json`, `--fetch-news-sources`, or `--manual-news-json`. These bundles preserve source labels, publisher, source type, trust tier, and per-adapter `source_status` before the final deterministic news analysis is recomputed. Source failures are retained in the final advisory object so agents can distinguish "not checked" from "no adverse evidence found."
 
 The final object is a `PortfolioDecision` with:
 
@@ -79,6 +79,7 @@ The final object is a `PortfolioDecision` with:
 - `confidence`
 - `requires_human_approval`
 - role-level `packets`
+- supplemental `source_status`
 
 ## Codex Subagents And Role Review
 
@@ -119,11 +120,14 @@ Use Codex subagents for this advisory review by default after the main context c
 Wait for all results, then use portfolio_cio_quant to synthesize a final advisory decision. Do not place orders.
 ```
 
-For efficiency, collect EODHD, Fed/FRED, news, and portfolio evidence once in the main context before fan-out. Subagents should interpret, challenge, and synthesize the shared JSON evidence; they should not independently refetch the same APIs unless a source-specific failure needs diagnosis. If subagent tools are unavailable or blocked, simulate the same roles serially and state that limitation.
+For efficiency, collect EODHD, Fed/FRED, news, and portfolio evidence once in the main context before fan-out. Subagents should interpret, challenge, and synthesize the shared JSON evidence; they should not independently refetch the same APIs unless a source-specific failure needs diagnosis. The structured packet is an audit summary, not a muzzle: role agents should preserve useful qualitative judgment, cite the source fields they rely on, and state objections or uncertainty in prose. If subagent tools are unavailable or blocked, simulate the same roles serially and state that limitation.
+
+For auditability, save run artifacts under `data/advisory-runs/`. A discovery request should leave at least `discovery.json`, candidate `*.advisory.json` files for reviewed tickers, and any available `agent_reviews/*.md` role notes. The directory is ignored by git and is intended for local evidence retention, not public sharing.
 
 ## Quant Safety Rules
 
-- A data-quality failure blocks new exposure.
+- A hard data-quality failure, such as ticker mismatch or unusable price/fundamental evidence, blocks new exposure.
+- Source failures, sparse news, and weak attribution cap confidence and claim scope. They do not prohibit an evidence-limited opinion, and they must not be interpreted as bullish or bearish facts.
 - Technical signals are timing and risk overlays, not standalone alpha.
 - Fed/FRED official data should be the policy-regime source of truth; EODHD macro and news are supporting layers.
 - Fundamentals must not be used in backtests unless filing availability is known.

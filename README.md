@@ -89,10 +89,12 @@ Yahoo/yfinance, StockTwits, Reddit, Telegram, GDELT, SEC EDGAR, 공식 RSS, 수�
 ```bash
 uv run python scripts/news_sources.py list-sources
 uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit telegram gdelt sec rss --days 14 --output data/nvda-news-bundle.json
-uv run python scripts/news_sources.py discover --sources all --output data/discovery.json
+uv run python scripts/news_sources.py discover --sources all --request "AI / 반도체 / 인프라 종목 추천" --output data/discovery.json
 uv run python scripts/news_sources.py manual-template NVDA.US
 uv run python scripts/advisor.py analyze NVDA.US --fetch-eodhd --news-json data/nvda-news-bundle.json
 ```
+
+Discovery는 자연어 요청을 `--request`로 받으면 테마를 추론하고, 부적합 후보를 `rejected_candidates`에 남겨 감사 가능하게 만듭니다.
 
 Telegram 채널은 [config/telegram_channels.json](/Users/hyeon/projects/stocksnet/config/telegram_channels.json)에 추가하세요. Telethon 세션은 최초 1회 인증이 필요합니다.
 

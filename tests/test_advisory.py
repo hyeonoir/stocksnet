@@ -88,6 +88,44 @@ def test_news_event_packet_prefers_normalized_analysis():
     assert any("Negative legal_regulatory article" in item for item in packet.risks)
 
 
+def test_news_event_caps_confidence_for_weak_source_attribution():
+    dossier = _dossier()
+    dossier["news"]["analysis"] = {
+        "article_count_raw": 8,
+        "article_count_deduped": 8,
+        "coverage": "medium",
+        "stance": "bullish",
+        "confidence": 0.86,
+        "aggregate_score": 0.5,
+        "weighted_sentiment": 0.4,
+        "source_counts": {"unknown": 2, "stocktwits": 5, "reddit_stocks": 1},
+        "sentiment_trend": {"available": True},
+    }
+
+    packet = news_event_packet(dossier)
+
+    assert packet.confidence == 0.65
+    assert any("unknown source attribution" in item for item in packet.missing_data)
+    assert any("dominated by social sources" in item for item in packet.risks)
+
+
+def test_source_status_is_preserved_without_hard_blocking_opinion():
+    dossier = _dossier()
+    dossier["news"]["supplemental_source_status"] = {
+        "stocktwits": {"ok": True, "count": 3},
+        "telegram": {"ok": False, "reason": "telegram session is authenticated as a bot"},
+    }
+
+    decision = build_decision("AAPL.US", dossier, None)
+    data_quality = next(packet for packet in decision.packets if packet.agent == "data_quality")
+
+    assert decision.source_status["telegram"]["ok"] is False
+    assert decision.action != "avoid"
+    assert any("Supplemental source checks passed" in item for item in data_quality.key_evidence)
+    assert any("Supplemental source failures" in item for item in data_quality.missing_data)
+    assert any("Do not treat failed supplemental sources" in item for item in data_quality.do_not_use_claims)
+
+
 def test_data_quality_mismatch_blocks_buying():
     bad = _dossier()
     bad["metadata"]["ticker"] = "MSFT.US"

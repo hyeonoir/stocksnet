@@ -74,10 +74,11 @@ Default strict review queue:
 ```bash
 uv run python scripts/news_sources.py discover \
   --sources all \
+  --request "$USER_REQUEST" \
   --output data/discovery.json
 ```
 
-If the CLI does not support an option, inspect and fix the project rather than bypassing it. Treat `single_source`, `social_only`, `no_trusted_source`, `instrument_unverified`, and source failures as data-quality gates. For candidates that pass discovery, run the advisory workflow above before giving any investment view.
+Pass the original natural-language request through `--request` when the user expresses a theme such as AI, semiconductors, infrastructure, energy, banks, or China. Treat `single_source`, `social_only`, `no_trusted_source`, `instrument_unverified`, `theme_mismatch`, and source failures as data-quality gates. They limit confidence and sizing, but they are not directional evidence by themselves. For candidates that pass discovery, run the advisory workflow above before giving any investment view.
 
 ## Project Subagents
 

@@ -46,6 +46,15 @@ REQUEST_WORD_PATTERN = re.compile(
     r"investment|view|opinion|stock|ticker|buy|sell|hold|analyze|analysis|on|for",
     re.IGNORECASE,
 )
+DISCOVERY_WORD_PATTERN = re.compile(
+    r"추천|찾|발굴|후보|스크리닝|종목들|promising|recommend|discover|find|screen|candidates|queue",
+    re.IGNORECASE,
+)
+THEME_WORD_PATTERN = re.compile(
+    r"\bAI\b|artificial intelligence|semiconductor|chip|infrastructure|"
+    r"인공지능|반도체|칩|인프라|데이터센터",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -83,6 +92,10 @@ def infer_ticker_hint(text: str) -> str | None:
     return f"{symbol}.{suffix}" if suffix else f"{symbol}.US"
 
 
+def is_discovery_request(text: str) -> bool:
+    return bool(DISCOVERY_WORD_PATTERN.search(text) and THEME_WORD_PATTERN.search(text))
+
+
 def infer_ticker(text: str, *, online: bool = True) -> str | None:
     return resolve_ticker(text, online=online).ticker
 
@@ -109,8 +122,10 @@ def yahoo_search_quotes(query: str, max_results: int = 8) -> list[dict]:
 
 
 def resolve_ticker(text: str, *, online: bool = True) -> TickerResolution:
-    explicit = infer_ticker_hint(text)
     query = ticker_query_from_request(text)
+    if is_discovery_request(text):
+        return TickerResolution(ticker=None, query=query, confidence="none", method="discovery_request")
+    explicit = infer_ticker_hint(text)
     if explicit:
         return TickerResolution(
             ticker=explicit,
@@ -199,7 +214,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
    - portfolio_risk_quant
    - red_team_quant
 
-4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. subagent 도구가 현재 환경에서 차단되면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
+4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 subagent는 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. subagent 도구가 현재 환경에서 차단되면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
         if use_parallel
         else """3. 직렬 역할 검토 모드다. subagent 도구를 호출하지 않는다. 대신 단일 컨텍스트에서 같은 JSON evidence를 재사용해 다음 역할을 직렬로 시뮬레이션한다:
    - data_quality_quant
@@ -210,8 +225,47 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
    - portfolio_risk_quant
    - red_team_quant
 
-4. 각 역할은 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 외부 API와 웹 검색은 중복 호출하지 않는다."""
+4. 각 역할은 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 역할은 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. 외부 API와 웹 검색은 중복 호출하지 않는다."""
     )
+    if resolved_resolution.method == "discovery_request" and not ticker:
+        return f"""사용자 요청: {request}
+
+목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 source-driven 종목 discovery와 후속 read-only 투자 의견을 제시한다. 이 요청은 단일 티커 분석이 아니다. `AI` 같은 테마 단어를 `AI.US` 티커로 오인하지 않는다. 주문 실행은 금지한다.
+
+1. 저장소 지침과 문서를 확인한다:
+   - AGENTS.md
+   - docs/agent-operating-model.md
+   - docs/news-sources.md
+   - docs/advisory-agent-architecture.md
+
+2. 자연어 요청을 그대로 넘겨 후보를 발굴한다. 비밀값은 출력하지 않는다. 소스 실패는 coverage limit으로 기록한다:
+
+```bash
+run_dir="data/advisory-runs/$(date -u +%Y%m%dT%H%M%SZ)-discovery"
+mkdir -p "$run_dir"
+uv run python scripts/news_sources.py discover \\
+  --sources all \\
+  --request "{shell_request}" \\
+  --output "$run_dir/discovery.json"
+```
+
+3. `$run_dir/discovery.json`에서 `metadata.scoring.themes`, `source_summary`, `source_status`, `candidates[].theme_fit`, `rejected_candidates`를 먼저 감사한다. `theme_mismatch`, `single_source`, `social_only`, `no_trusted_source`, `instrument_unverified`는 방향성 신호가 아니라 신뢰도와 후보 채택 제한이다.
+
+4. 테마와 출처 게이트를 통과한 상위 후보만 같은 evidence 수집 경로로 분석한다. 후보별로 EODHD, Fed/FRED, 보조 뉴스 소스를 한 번만 수집하고 같은 JSON을 역할 에이전트에 공유한다:
+
+```bash
+uv run python scripts/advisor.py analyze TICKER.US \\
+  --fetch-eodhd \\
+  --fetch-fed \\
+  --fetch-news-sources stocktwits reddit telegram gdelt sec rss \\
+  --news-source-days 14 \\
+  --news-source-limit 20 \\
+  --format json > "$run_dir/TICKER.advisory.json"
+```
+
+5. Codex subagent 도구가 사용 가능하면 data_quality_quant, macro_fed_quant, price_technical_quant, fundamental_valuation_quant, news_event_quant, portfolio_risk_quant, red_team_quant를 후보별 공유 evidence로 병렬 실행한다. 각 역할은 구조화 필드를 감사 요약으로 사용하되 출처, 반론, 불확실성을 보존해 자유롭게 의견을 쓴다. 가능한 경우 각 역할의 원문 리뷰를 `$run_dir/agent_reviews/ROLE-TICKER.md`에 남긴다. 도구가 차단되면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다.
+
+6. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 후보별 rating/action/max position/entry/invalidation/confidence를 종합한다. 추천하지 않는 후보도 왜 제외했는지 기록한다. 최종 출력에는 출처 표기, 실패한 소스의 영향, 반대 근거, 데이터 공백, `requires_human_approval=true`를 포함한다."""
     return f"""사용자 요청: {request}
 
 목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다. 인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청하므로, 실행 가능한 로컬 workflow는 에이전트가 직접 실행하고 결과를 해석한다. 명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다.
@@ -229,13 +283,15 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
 2. 가능한 데이터 수집을 실행한다. 비밀값은 출력하지 않는다. API 키가 없는 소스는 실패가 아니라 coverage limit으로 기록한다:
 
 ```bash
+run_dir="data/advisory-runs/$(date -u +%Y%m%dT%H%M%SZ)-{target}"
+mkdir -p "$run_dir"
 uv run python scripts/advisor.py analyze {target} \\
   --fetch-eodhd \\
   --fetch-fed \\
   --fetch-news-sources stocktwits reddit telegram gdelt sec rss \\
   --news-source-days 14 \\
   --news-source-limit 20 \\
-  --format json
+  --format json > "$run_dir/advisory.json"
 ```
 
 {role_step}
@@ -246,7 +302,9 @@ uv run python scripts/advisor.py analyze {target} \\
    - max position, staged entry, stop/invalidation
    - 핵심 근거와 반대 근거
    - 데이터 공백과 신뢰도 제한
+   - 출처 표기와 실패한 소스가 판단에 미치는 영향
    - `requires_human_approval=true`
+   - run artifact 경로: `$run_dir`
 
 6. 사용자가 수동 기사나 리포트 요약을 제공했으면 에이전트가 먼저 JSONL로 넣고 `--manual-news-json`으로 병합한다:
 

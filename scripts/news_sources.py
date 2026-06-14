@@ -87,6 +87,8 @@ def command_discover(args: argparse.Namespace) -> None:
     from stocksnet.news_sources import build_discovery_bundle
 
     payload = build_discovery_bundle(
+        request=args.request,
+        themes=args.theme,
         sources=args.sources,
         from_date=args.from_date,
         to_date=args.to_date,
@@ -188,6 +190,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     discover.add_argument("--from", dest="from_date")
     discover.add_argument("--to", dest="to_date")
+    discover.add_argument("--request", help="Original natural-language discovery request; used to infer requested themes")
+    discover.add_argument("--theme", action="append", help="Required theme filter; repeatable or comma-separated, e.g. ai,semiconductor")
     discover.add_argument("--days", type=int, default=3)
     discover.add_argument("--limit", type=int, default=20, help="Per-source item limit")
     discover.add_argument("--top", type=int, default=30, help="Maximum candidates to return")

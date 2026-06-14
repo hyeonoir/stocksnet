@@ -105,6 +105,68 @@ SOURCE_WEIGHTS = {
 }
 EQUITY_QUOTE_TYPES = {"EQUITY"}
 ETF_QUOTE_TYPES = {"ETF", "MUTUALFUND"}
+THEME_RULES = {
+    "ai": {
+        "request_terms": ("ai", "artificial intelligence", "인공지능", "에이아이"),
+        "keywords": (
+            "ai",
+            "artificial intelligence",
+            "accelerator",
+            "agentic",
+            "aws",
+            "cloud",
+            "copilot",
+            "data center",
+            "gpu",
+            "inference",
+            "machine learning",
+            "neural",
+        ),
+        "industries": (
+            "semiconductor",
+            "software",
+            "information technology services",
+            "internet content",
+            "internet retail",
+        ),
+    },
+    "semiconductor": {
+        "request_terms": ("semiconductor", "chip", "반도체", "칩"),
+        "keywords": (
+            "asic",
+            "chip",
+            "foundry",
+            "gpu",
+            "hbm",
+            "memory",
+            "semiconductor",
+            "wafer",
+        ),
+        "industries": ("semiconductor", "semiconductor equipment"),
+    },
+    "infrastructure": {
+        "request_terms": ("infrastructure", "infra", "인프라", "데이터센터"),
+        "keywords": (
+            "cloud infrastructure",
+            "cooling",
+            "data center",
+            "grid",
+            "infrastructure",
+            "networking",
+            "optical",
+            "power",
+            "server",
+        ),
+        "industries": (
+            "communication equipment",
+            "electrical equipment",
+            "engineering",
+            "information technology services",
+            "semiconductor",
+            "utilities",
+        ),
+    },
+}
 SOURCE_FETCH_WORKERS = len(DEFAULT_SOURCES)
 
 
@@ -128,6 +190,77 @@ def quote_type_allowed(quote_type: Any, asset_scope: str) -> bool:
     if asset_scope == "equity_or_etf":
         return normalized in EQUITY_QUOTE_TYPES | ETF_QUOTE_TYPES
     return normalized in EQUITY_QUOTE_TYPES
+
+
+def infer_themes_from_request(request: str | None, explicit_themes: list[str] | None = None) -> list[str]:
+    themes: list[str] = []
+    for value in explicit_themes or []:
+        for item in value.split(","):
+            theme = clean_text(item).lower().replace(" ", "_")
+            if theme and theme not in themes:
+                themes.append(theme)
+    lowered = clean_text(request).lower()
+    if lowered:
+        for theme, rule in THEME_RULES.items():
+            if any(term in lowered for term in rule["request_terms"]) and theme not in themes:
+                themes.append(theme)
+    return themes
+
+
+def evaluate_theme_fit(candidate: dict[str, Any], themes: list[str]) -> dict[str, Any]:
+    if not themes:
+        return {"required": [], "matched": True, "matched_themes": [], "evidence": [], "rejected_reasons": []}
+
+    instrument = candidate.get("instrument") if isinstance(candidate.get("instrument"), dict) else {}
+    sector = clean_text(instrument.get("sector")).lower()
+    industry = clean_text(instrument.get("industry")).lower()
+    name = clean_text(instrument.get("name")).lower()
+    evidence_text = " ".join(
+        clean_text(item.get("title"))
+        for item in candidate.get("evidence", [])
+        if isinstance(item, dict)
+    ).lower()
+    haystack = " ".join([sector, industry, name, evidence_text])
+    matched_themes: list[str] = []
+    evidence: list[str] = []
+
+    for theme in themes:
+        rule = THEME_RULES.get(theme)
+        if not rule:
+            continue
+        industry_match = any(term in industry for term in rule["industries"])
+        keyword = ""
+        for term in rule["keywords"]:
+            if term.isascii() and re.fullmatch(r"[a-z0-9]+", term):
+                if re.search(rf"\b{re.escape(term)}\b", haystack):
+                    keyword = term
+                    break
+            elif term in haystack:
+                keyword = term
+                break
+        if industry_match or keyword:
+            matched_themes.append(theme)
+            if industry_match:
+                evidence.append(f"{theme}: industry={instrument.get('industry')}")
+            elif keyword:
+                evidence.append(f"{theme}: keyword={keyword}")
+
+    has_industry_evidence = any("industry=" in item for item in evidence)
+    weak_article_only_match = bool(matched_themes) and not has_industry_evidence and len(matched_themes) < 2 and len(themes) > 1
+    rejected_reasons = []
+    if not matched_themes:
+        rejected_reasons.append(f"No evidence for requested themes: {', '.join(themes)}")
+    elif weak_article_only_match:
+        rejected_reasons.append(
+            "Only one weak article-keyword theme match and no matching instrument industry; keep in rejected review unless the user widens scope."
+        )
+    return {
+        "required": themes,
+        "matched": bool(matched_themes) and not weak_article_only_match,
+        "matched_themes": matched_themes,
+        "evidence": evidence,
+        "rejected_reasons": rejected_reasons,
+    }
 
 
 def common_failure_reason(status: dict[str, Any], child_key: str) -> str | None:
@@ -1429,6 +1562,8 @@ def validate_discovery_instruments(
 
 def build_discovery_bundle(
     *,
+    request: str | None = None,
+    themes: list[str] | None = None,
     sources: list[str] | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
@@ -1491,8 +1626,34 @@ def build_discovery_bundle(
             asset_scope=asset_scope,
             limit=actual_instrument_validation_limit,
         )
+    requested_themes = infer_themes_from_request(request, themes)
+    rejected_candidates: list[dict[str, Any]] = []
+    if requested_themes:
+        matched_candidates = []
+        for candidate in candidates:
+            theme_fit = evaluate_theme_fit(candidate, requested_themes)
+            candidate["theme_fit"] = theme_fit
+            if theme_fit["matched"]:
+                matched_candidates.append(candidate)
+            else:
+                candidate.setdefault("quality_flags", []).append("theme_mismatch")
+                rejected_candidates.append({
+                    "ticker": candidate.get("ticker"),
+                    "rank": candidate.get("rank"),
+                    "score": candidate.get("score"),
+                    "instrument": candidate.get("instrument"),
+                    "theme_fit": theme_fit,
+                    "evidence": candidate.get("evidence", [])[:3],
+                })
+        candidates = matched_candidates
+
+    source_summary = {
+        "ok": sorted(source for source, status in source_status.items() if isinstance(status, dict) and status.get("ok")),
+        "failed": sorted(source for source, status in source_status.items() if isinstance(status, dict) and status.get("ok") is False),
+    }
     return {
         "metadata": {
+            "request": request,
             "from": from_date,
             "to": to_date,
             "sources": selected,
@@ -1506,11 +1667,14 @@ def build_discovery_bundle(
                 "asset_scope": asset_scope,
                 "validate_instruments": validate_instruments,
                 "instrument_validation_limit": actual_instrument_validation_limit,
+                "themes": requested_themes,
             },
             "telegram_registry_path": telegram_registry_path,
         },
+        "source_summary": source_summary,
         "source_status": source_status,
         "candidates": candidates[:top],
+        "rejected_candidates": rejected_candidates,
     }
 
 

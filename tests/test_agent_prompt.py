@@ -40,6 +40,26 @@ def test_infer_ticker_uses_dynamic_resolution(monkeypatch):
     assert infer_ticker("Palantir 투자 의견") == "PLTR.US"
 
 
+def test_theme_discovery_request_is_not_resolved_as_ai_ticker():
+    resolution = resolve_ticker(
+        "지금 당장 투자할만한 AI / 반도체 / 인프라 종목을 추천해주세요",
+        online=False,
+    )
+
+    assert resolution.ticker is None
+    assert resolution.method == "discovery_request"
+
+
+def test_build_codex_prompt_routes_theme_discovery_to_discover_workflow():
+    prompt = build_codex_prompt("지금 당장 투자할만한 AI / 반도체 / 인프라 종목을 추천해주세요")
+
+    assert "단일 티커 분석이 아니다" in prompt
+    assert "scripts/news_sources.py discover" in prompt
+    assert "--request" in prompt
+    assert "data/advisory-runs/" in prompt
+    assert "scripts/advisor.py analyze AI.US" not in prompt
+
+
 def test_build_codex_prompt_does_not_fail_when_ticker_is_unresolved():
     prompt = build_codex_prompt("상장사가 애매한 회사 투자 의견")
 
@@ -54,6 +74,7 @@ def test_build_codex_prompt_defaults_to_parallel_subagent_debate_and_commands():
     assert "data_quality_quant" in prompt
     assert "portfolio_cio_quant" in prompt
     assert "scripts/advisor.py analyze INTC.US" in prompt
+    assert "data/advisory-runs/" in prompt
     assert "--fetch-news-sources stocktwits reddit telegram gdelt sec rss" in prompt
     assert "기본 모드는 병렬 role review" in prompt
     assert "독립 컨텍스트로 병렬 실행" in prompt
