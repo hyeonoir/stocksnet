@@ -1,39 +1,60 @@
 # AGENTS.md
 
-## Highest Priority: Natural-Language Stock Requests
+This repository is agent-operated. Agents should use the local project workflow first, improve weak project surfaces when they block real use, and leave the repo more reproducible than they found it.
 
-If the user asks for an investment view, stock opinion, buy/sell/hold view, portfolio action, risk review, or agent debate for a listed company in natural language, use this repository's local workflow first.
+Keep this file short. Put detailed operating rules in:
 
-This includes requests such as:
+- `docs/agent-operating-model.md`
+- `docs/self-improvement-playbook.md`
+- `docs/quality-gates.md`
+- `docs/advisory-agent-architecture.md`
 
-- "인텔에 대한 투자 의견 제시해주세요"
-- "엔비디아 매수해도 될까요?"
-- "Give me an investment view on Intel"
-- "Run the agents for INTC"
+## Core Rules
 
-Do not answer these requests directly from model memory, and do not start with general web search. First infer the ticker and run the project tooling below. If a local command fails, report that failure as a project data-quality limit before using any fallback source. Web browsing may be used only after the local workflow if it is needed to verify a missing or time-sensitive claim, and the final answer must clearly separate local-project evidence from external verification.
+- Do not place, modify, or cancel orders.
+- Do not print `.env`, API keys, access tokens, account secrets, or full private account payloads.
+- Treat missing APIs, missing keys, rate limits, delayed data, and sparse news as data-quality limits.
+- Final investment outputs must require human approval.
+- Prefer deterministic local project tooling before model memory or broad web search.
+- Use external web verification only after local evidence is collected, and separate external verification from project evidence.
+- Avoid unnecessary function decomposition. Extract functions only when it improves readability, reuse, or testability.
 
-For company-name requests, infer the ticker with the local helper before analysis:
+## Natural-Language Stock Requests
 
-```bash
-uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해주세요" --print-ticker
-```
+If the user asks for an investment view, stock opinion, buy/sell/hold view, portfolio action, risk review, or agent debate for a listed company, use this project first.
 
-Then run the default advisory workflow for that ticker. For example, the Korean Intel request above should resolve to `INTC.US` and use:
+Examples:
 
-```bash
-uv run python scripts/advisor.py analyze INTC.US \
-  --fetch-eodhd \
-  --fetch-fed \
-  --fetch-news-sources stocktwits reddit gdelt sec rss \
-  --news-source-days 14 \
-  --news-source-limit 20 \
-  --format json
-```
+- `인텔에 대한 투자 의견 제시해주세요`
+- `엔비디아 매수해도 될까요?`
+- `Give me an investment view on Intel`
+- `Run the agents for INTC`
 
-Subagent tools may be used only when the user explicitly asks for parallel agents, Codex subagents, separate agent roles, or an agent debate. If the user only asks for an investment view, do not invoke subagent tools. Instead, run the local workflow once and simulate the specialist roles serially from the same `PortfolioDecision.packets`.
+Required flow:
 
-When the user explicitly requests parallel agent execution, maximize efficiency by collecting data once in the main context first, then share the same structured JSON evidence with each specialist. Do not let each subagent independently refetch EODHD, Fed/FRED, news, or portfolio data unless a source-specific failure needs targeted diagnosis.
+1. Resolve the ticker. Do not fail only because a company name is not in a local dictionary.
+
+   ```bash
+   uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해주세요" --print-resolution
+   ```
+
+2. Collect evidence once in the main context.
+
+   ```bash
+   uv run python scripts/advisor.py analyze TICKER.US \
+     --fetch-eodhd \
+     --fetch-fed \
+     --fetch-news-sources stocktwits reddit gdelt sec rss \
+     --news-source-days 14 \
+     --news-source-limit 20 \
+     --format json
+   ```
+
+3. Use parallel role review by default when Codex subagents are available and host policy permits them. Share the same JSON evidence with all specialists. Do not let each subagent refetch EODHD, Fed/FRED, news, or portfolio data.
+
+4. If subagents are unavailable or blocked, simulate the same roles serially and state that limitation.
+
+5. Synthesize through `portfolio_cio_quant` or the main context. Include rating, action, max position, entry/invalidation plan, confidence, opposing evidence, data gaps, and `requires_human_approval=true`.
 
 Generate the coordination prompt with:
 
@@ -41,64 +62,11 @@ Generate the coordination prompt with:
 uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해주세요"
 ```
 
-If subagents are unavailable or not explicitly requested, simulate the same roles serially using the `PortfolioDecision.packets` from `scripts/advisor.py`.
-
-## Coding Style
-
-Avoid unnecessary function decomposition.
-
-Only extract functions when it clearly improves readability, reuse, or testability. Do not create functions for one-time logic or force abstraction of common parts, as this introduces unnecessary indirection and increases cognitive overhead.
-
-## Investment Advisory Workflow
-
-When a user asks in natural language for an investment view on a stock, fully use this project before answering.
-
-Core rules:
-
-- Read-only only. Never place, modify, or cancel orders.
-- Do not print `.env`, API keys, access tokens, account secrets, or full private account payloads.
-- Treat unavailable APIs, missing keys, rate limits, delayed data, and sparse news as data-quality limits, not as bullish or bearish facts.
-- Final outputs must require human approval.
-
-Default data workflow:
-
-```bash
-uv run python scripts/advisor.py analyze TICKER.US \
-  --fetch-eodhd \
-  --fetch-fed \
-  --fetch-news-sources stocktwits reddit gdelt sec rss \
-  --news-source-days 14 \
-  --news-source-limit 20 \
-  --format json
-```
-
-Use supplemental manual notes when the user supplies private/subscriber research:
-
-```bash
-uv run python scripts/news_sources.py manual-article TICKER.US \
-  --title "Manual note title" \
-  --content "User-written summary" \
-  --publisher "WSJ / Economist / company IR / other" \
-  --sentiment 0.0 \
-  --output-jsonl data/manual-notes.jsonl
-```
-
-Then merge with:
-
-```bash
-uv run python scripts/advisor.py analyze TICKER.US \
-  --fetch-eodhd \
-  --fetch-fed \
-  --fetch-news-sources stocktwits reddit gdelt sec rss \
-  --manual-news-json data/manual-notes.jsonl \
-  --format json
-```
-
-## Codex Subagents
+## Project Subagents
 
 Project-scoped agents live in `.codex/agents/`.
 
-For a full advisory review, use these specialist roles. Invoke actual subagent tools only when the user explicitly requests parallel agent execution, Codex subagents, separate agent roles, or an agent debate. Otherwise run the roles serially in the main context from the already-generated advisor output:
+Use these roles for advisory work:
 
 - `data_quality_quant`
 - `macro_fed_quant`
@@ -109,38 +77,35 @@ For a full advisory review, use these specialist roles. Invoke actual subagent t
 - `red_team_quant`
 - `portfolio_cio_quant`
 
-Each specialist should review the structured `PortfolioDecision.packets`, raw evidence where needed, `news.analysis`, `supplemental_source_status`, and missing data. The final synthesis should state rating, action, sizing limits, risk controls, confidence, core evidence, opposing evidence, and data limitations.
-
-Efficiency rules:
-
-- Run external data collection once with `scripts/advisor.py`.
-- Reuse the same JSON evidence for all roles.
-- Parallelize only role interpretation and challenge, not duplicate API fetching.
-- Keep `portfolio_cio_quant` or the main context responsible for final synthesis.
-- If subagents are not explicitly requested or not available in the current Codex surface, simulate the same roles serially and label each role's findings before synthesizing.
-
-## Useful Entry Points
-
-- Generate a ready-to-use natural-language advisory prompt:
+Validate agent setup with:
 
 ```bash
-uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
+uv run python scripts/setup_codex_agents.py --smoke
 ```
 
-- Fetch supplemental news only:
+## Maintenance And Self-Improvement
+
+For code or project-improvement tasks, follow `docs/self-improvement-playbook.md`.
+
+Default maintenance loop:
+
+1. Inspect the current implementation and tests before editing.
+2. Identify whether the issue is a bug, integration gap, data-quality gap, reproducibility gap, or agent-entrypoint gap.
+3. Fix the project surface, not only the immediate symptom.
+4. Add or update tests when the behavior is reusable or likely to regress.
+5. Update docs when setup, workflow, or agent behavior changes.
+6. Run the relevant quality gates from `docs/quality-gates.md`.
+
+Self-improvement triggers include hard-coded user-boundary mappings, silent fallbacks, local-only setup assumptions, duplicated API calls across agents, missing data-quality disclosure, and any case where a natural-language request bypasses this project.
+
+## Useful Commands
 
 ```bash
+uv run ruff check .
+uv run pytest -q
+uv run python scripts/setup_codex_agents.py --smoke
+uv run python scripts/agent_prompt.py "Palantir 투자 의견 제시" --print-resolution
 uv run python scripts/news_sources.py fetch INTC.US --sources stocktwits reddit gdelt sec rss --days 14
-```
-
-- Build EODHD dossier:
-
-```bash
 uv run python scripts/eodhd.py equity-dossier INTC.US --days 365
-```
-
-- Build Fed/FRED dossier:
-
-```bash
 uv run python scripts/fed.py fed-dossier --days 365
 ```

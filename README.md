@@ -4,11 +4,24 @@
 
 ## 준비
 
-프로젝트 루트의 `.env`에 다음 값이 있어야 합니다.
+다른 머신에서 처음 실행할 때는 코드와 subagent 정의가 레포에 포함되어 있으므로 별도 복사 작업은 필요 없습니다. 의존성 설치와 `.env` 작성 후 agent 설정만 검증하세요.
+
+```bash
+uv sync --dev
+cp .env.example .env
+uv run python scripts/setup_codex_agents.py --smoke
+```
+
+`scripts/setup_codex_agents.py`는 `.codex/agents/`의 프로젝트 subagent 정의와 자연어 프롬프트 진입점만 검증합니다. API 키 작성, 데이터 공급자 권한, 토스 Open API IP 허용 목록 같은 운영 설정은 자동으로 변경하지 않습니다.
+
+프로젝트 루트의 `.env`에는 필요한 데이터 소스 키를 채웁니다.
 
 ```dotenv
 TOSS_API_KEY=...
 TOSS_SECRET_TOKEN=...
+EODHD_API_KEY=...
+FRED_API_KEY=...
+STOCKSNET_USER_AGENT=stocksnet/0.1 personal-investment-research your-email@example.com
 ```
 
 계좌가 여러 개라면 `TOSS_ACCOUNT_SEQ=1`처럼 기본 계좌를 추가하거나 명령 실행 시 `--account`를 넘기세요.
@@ -107,19 +120,34 @@ uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fet
 uv run python scripts/advisor.py analyze AAPL.US --dossier-json dossier.json --portfolio-json portfolio.json
 ```
 
-자연어 요청을 프로젝트 어드바이저리 워크플로우로 연결하려면:
+자연어 요청을 프로젝트 어드바이저리와 병렬 에이전트 토론 워크플로우로 연결하려면:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
 ```
 
-사용자가 병렬 에이전트 실행이나 에이전트 토론을 명시적으로 요청한 경우에만 subagent 도구 사용 프롬프트를 생성하세요:
+회사명만 입력해도 프롬프트 생성기가 명시 티커, 로컬 힌트, 공개 Yahoo Finance 심볼 검색 순서로 티커를 해소합니다. 해소 과정을 확인하려면:
 
 ```bash
-uv run python scripts/agent_prompt.py "인텔 투자 의견을 병렬 에이전트 토론으로 제시" --parallel-subagents
+uv run python scripts/agent_prompt.py "Palantir 투자 의견 제시" --print-resolution
 ```
 
-Codex subagent 역할 정의는 `.codex/agents/`에 있으며, 운영 설명은 [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md)를 참고하세요. 일반 투자 의견 요청은 `scripts/advisor.py` 결과를 바탕으로 같은 역할을 직렬 시뮬레이션합니다. 이 레이어는 주문을 실행하지 않으며 모든 최종 판단은 `requires_human_approval=true`입니다.
+기본 프롬프트는 `scripts/advisor.py`로 데이터를 한 번 수집한 뒤 `.codex/agents/` 역할군이 같은 evidence를 병렬로 해석하도록 구성됩니다. subagent 도구를 쓸 수 없는 환경에서만 직렬 역할 검토로 fallback하세요:
+
+```bash
+uv run python scripts/agent_prompt.py "인텔 투자 의견 제시" --serial-roles
+```
+
+Codex subagent 역할 정의는 `.codex/agents/`에 있으며, 운영 설명은 [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md)를 참고하세요. 이 레이어는 주문을 실행하지 않으며 모든 최종 판단은 `requires_human_approval=true`입니다.
+
+## 에이전트 운영 문서
+
+이 프로젝트는 에이전트가 실행하고 개선하는 것을 전제로 합니다. 지속 지침은 [AGENTS.md](/Users/hyeon/projects/stocksnet/AGENTS.md)에 두고, 세부 정책은 아래 문서로 분리합니다.
+
+- [docs/agent-operating-model.md](/Users/hyeon/projects/stocksnet/docs/agent-operating-model.md): agent entrypoint, role split, advisory flow
+- [docs/self-improvement-playbook.md](/Users/hyeon/projects/stocksnet/docs/self-improvement-playbook.md): recurring failure modes and improvement rules
+- [docs/quality-gates.md](/Users/hyeon/projects/stocksnet/docs/quality-gates.md): checks agents should run before finishing work
+- [docs/advisory-agent-architecture.md](/Users/hyeon/projects/stocksnet/docs/advisory-agent-architecture.md): investment advisory evidence and subagent architecture
 
 ## 문제 해결
 
