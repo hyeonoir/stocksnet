@@ -31,7 +31,7 @@ def command_prompt(args: argparse.Namespace) -> None:
             raise SystemExit("Could not resolve ticker. Run with --print-resolution or pass --ticker.")
         print(ticker)
         return
-    parallel_subagents = False if args.serial_roles else True if args.parallel_subagents else None
+    parallel_subagents = False if args.serial_roles else None
     print(build_codex_prompt(request, ticker, parallel_subagents=parallel_subagents, resolution=resolution))
 
 
@@ -46,13 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not use public Yahoo Finance search for company-name-to-ticker resolution.",
     )
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--parallel-subagents",
-        action="store_true",
-        help="Generate a parallel subagent prompt. This is the default; kept for explicitness.",
-    )
-    mode.add_argument(
+    parser.add_argument(
         "--serial-roles",
         action="store_true",
         help="Force a serial role-review prompt when subagent tools should not be used.",

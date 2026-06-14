@@ -48,24 +48,6 @@ REQUEST_WORD_PATTERN = re.compile(
 )
 
 
-PARALLEL_AGENT_TRIGGERS = (
-    "subagent",
-    "subagents",
-    "parallel agent",
-    "parallel agents",
-    "codex subagent",
-    "codex subagents",
-    "병렬 에이전트",
-    "병렬 agent",
-    "병렬 실행",
-    "역할군을 나눠",
-    "역할을 나눠",
-    "독립 컨텍스트",
-    "에이전트 토론",
-    "agent debate",
-)
-
-
 @dataclass(frozen=True)
 class TickerCandidate:
     ticker: str
@@ -183,11 +165,6 @@ def resolve_ticker(text: str, *, online: bool = True) -> TickerResolution:
     )
 
 
-def requests_parallel_agents(text: str) -> bool:
-    lowered = text.lower()
-    return any(trigger in lowered for trigger in PARALLEL_AGENT_TRIGGERS)
-
-
 def build_codex_prompt(
     request: str,
     ticker: str | None = None,
@@ -237,7 +214,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
     )
     return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다.
+목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다. 인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청하므로, 실행 가능한 로컬 workflow는 에이전트가 직접 실행하고 결과를 해석한다. 명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다.
 
 0. 티커를 먼저 확정한다:
    {resolution_step}
@@ -255,7 +232,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
 uv run python scripts/advisor.py analyze {target} \\
   --fetch-eodhd \\
   --fetch-fed \\
-  --fetch-news-sources stocktwits reddit gdelt sec rss \\
+  --fetch-news-sources stocktwits reddit telegram gdelt sec rss \\
   --news-source-days 14 \\
   --news-source-limit 20 \\
   --format json
@@ -271,7 +248,7 @@ uv run python scripts/advisor.py analyze {target} \\
    - 데이터 공백과 신뢰도 제한
    - `requires_human_approval=true`
 
-6. 수동으로 입수한 기사나 리포트가 있으면 먼저 JSONL로 넣고 `--manual-news-json`으로 병합한다:
+6. 사용자가 수동 기사나 리포트 요약을 제공했으면 에이전트가 먼저 JSONL로 넣고 `--manual-news-json`으로 병합한다:
 
 ```bash
 uv run python scripts/news_sources.py manual-article {target} \\
@@ -282,5 +259,5 @@ uv run python scripts/news_sources.py manual-article {target} \\
   --output-jsonl data/manual-notes.jsonl
 ```
 
-최종 답변은 한국어로 작성하고, 자동 매매가 아니라 리서치/자문 의견임을 명확히 한다.
+최종 답변은 한국어로 작성하고, 실행한 workflow 결과와 데이터 공백을 요약한다. 자동 매매가 아니라 리서치/자문 의견임을 명확히 한다.
 """

@@ -2,13 +2,14 @@
 
 This project is designed to be used by agents, maintained by agents, and reviewed by agents.
 
-The main agent owns intent, scope, safety, and final synthesis. Subagents own bounded read-heavy analysis. Scripts and tests enforce repeatable behavior.
+The human operator usually asks in natural language and does not directly run project scripts. The main agent owns intent, scope, local execution, safety, and final synthesis. Subagents own bounded read-heavy analysis. Scripts and tests enforce repeatable behavior.
 
 ## Surfaces
 
+- Natural-language chat: primary user interface for advisory, discovery, and maintenance requests.
 - `AGENTS.md`: short durable instructions loaded by Codex.
 - `.codex/agents/`: project-scoped specialist agent definitions.
-- `scripts/agent_prompt.py`: natural-language entrypoint for advisory requests.
+- `scripts/agent_prompt.py`: coordination prompt generator for handoffs or fresh agent contexts.
 - `scripts/advisor.py`: deterministic evidence and decision packet builder.
 - `scripts/news_sources.py`, `scripts/fed.py`, `scripts/eodhd.py`: data-source CLIs.
 - `scripts/setup_codex_agents.py`: subagent setup validation.
@@ -28,6 +29,8 @@ Use this route for natural-language stock questions.
 5. Produce an advisory-only final answer with human approval required.
 
 Do not answer from model memory first. Do not start with broad web search. Do not let subagents independently refetch the same APIs.
+
+Do not give the human a command list as a substitute for the work. Run the local commands yourself when the current environment has the needed files and credentials. If execution is blocked, state the blocker and the exact data-quality implication.
 
 ### Project Maintenance Request
 

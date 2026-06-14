@@ -2,6 +2,8 @@
 
 This repository is agent-operated. Agents should use the local project workflow first, improve weak project surfaces when they block real use, and leave the repo more reproducible than they found it.
 
+The human operator normally interacts through natural-language requests, not by running scripts directly. Treat scripts, config, tests, and docs as tools for the agent to execute and interpret on the user's behalf. Do not hand back a script command as the primary answer when the local workflow can be run in the current context.
+
 Keep this file short. Put detailed operating rules in:
 
 - `docs/agent-operating-model.md`
@@ -17,6 +19,7 @@ Keep this file short. Put detailed operating rules in:
 - Final investment outputs must require human approval.
 - Prefer deterministic local project tooling before model memory or broad web search.
 - Use external web verification only after local evidence is collected, and separate external verification from project evidence.
+- Execute the relevant local workflow for natural-language advisory or discovery requests; do not ask the human to run CLI commands unless local execution is blocked by credentials, permissions, or missing context.
 - Avoid unnecessary function decomposition. Extract functions only when it improves readability, reuse, or testability.
 
 ## Natural-Language Stock Requests
@@ -32,7 +35,7 @@ Examples:
 
 Required flow:
 
-1. Resolve the ticker. Do not fail only because a company name is not in a local dictionary.
+1. Resolve the ticker in the agent context. Do not fail only because a company name is not in a local dictionary.
 
    ```bash
    uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해주세요" --print-resolution
@@ -44,7 +47,7 @@ Required flow:
    uv run python scripts/advisor.py analyze TICKER.US \
      --fetch-eodhd \
      --fetch-fed \
-     --fetch-news-sources stocktwits reddit gdelt sec rss \
+     --fetch-news-sources stocktwits reddit telegram gdelt sec rss \
      --news-source-days 14 \
      --news-source-limit 20 \
      --format json
@@ -56,11 +59,25 @@ Required flow:
 
 5. Synthesize through `portfolio_cio_quant` or the main context. Include rating, action, max position, entry/invalidation plan, confidence, opposing evidence, data gaps, and `requires_human_approval=true`.
 
-Generate the coordination prompt with:
+Generate a coordination prompt only when another agent context needs to be handed the workflow:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해주세요"
 ```
+
+## Natural-Language Discovery Requests
+
+If the user asks to find promising stocks, discover candidates from news, identify market-moving names, build a review queue, or screen source-driven opportunities, run the local discovery workflow before answering.
+
+Default strict review queue:
+
+```bash
+uv run python scripts/news_sources.py discover \
+  --sources all \
+  --output data/discovery.json
+```
+
+If the CLI does not support an option, inspect and fix the project rather than bypassing it. Treat `single_source`, `social_only`, `no_trusted_source`, `instrument_unverified`, and source failures as data-quality gates. For candidates that pass discovery, run the advisory workflow above before giving any investment view.
 
 ## Project Subagents
 
@@ -105,7 +122,8 @@ uv run ruff check .
 uv run pytest -q
 uv run python scripts/setup_codex_agents.py --smoke
 uv run python scripts/agent_prompt.py "Palantir 투자 의견 제시" --print-resolution
-uv run python scripts/news_sources.py fetch INTC.US --sources stocktwits reddit gdelt sec rss --days 14
+uv run python scripts/news_sources.py fetch INTC.US --sources stocktwits reddit telegram gdelt sec rss --days 14
+uv run python scripts/news_sources.py discover --sources all
 uv run python scripts/eodhd.py equity-dossier INTC.US --days 365
 uv run python scripts/fed.py fed-dossier --days 365
 ```

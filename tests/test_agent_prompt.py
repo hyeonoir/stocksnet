@@ -1,5 +1,5 @@
 from stocksnet import agent_prompt
-from stocksnet.agent_prompt import build_codex_prompt, infer_ticker, requests_parallel_agents, resolve_ticker
+from stocksnet.agent_prompt import build_codex_prompt, infer_ticker, resolve_ticker
 
 
 def test_infer_ticker_from_korean_company_name():
@@ -54,10 +54,12 @@ def test_build_codex_prompt_defaults_to_parallel_subagent_debate_and_commands():
     assert "data_quality_quant" in prompt
     assert "portfolio_cio_quant" in prompt
     assert "scripts/advisor.py analyze INTC.US" in prompt
-    assert "--fetch-news-sources stocktwits reddit gdelt sec rss" in prompt
+    assert "--fetch-news-sources stocktwits reddit telegram gdelt sec rss" in prompt
     assert "기본 모드는 병렬 role review" in prompt
     assert "독립 컨텍스트로 병렬 실행" in prompt
     assert "중복 호출하지 않게 한다" in prompt
+    assert "인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청" in prompt
+    assert "명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다" in prompt
 
 
 def test_build_codex_prompt_can_force_serial_fallback():
@@ -67,9 +69,8 @@ def test_build_codex_prompt_can_force_serial_fallback():
     assert "subagent 도구를 호출하지 않는다" in prompt
 
 
-def test_detects_explicit_parallel_agent_language():
+def test_parallel_agent_language_uses_default_parallel_prompt():
     prompt = build_codex_prompt("인텔 투자 의견을 병렬 에이전트 토론으로 제시")
 
-    assert requests_parallel_agents("인텔 투자 의견을 병렬 에이전트 토론으로 제시")
     assert "기본 모드는 병렬 role review" in prompt
     assert "중복 호출하지 않게 한다" in prompt

@@ -35,7 +35,7 @@ Run when `scripts/advisor.py`, `stocksnet/advisory.py`, news integration, Fed in
 uv run python scripts/advisor.py analyze INTC.US \
   --fetch-eodhd \
   --fetch-fed \
-  --fetch-news-sources stocktwits reddit gdelt sec rss \
+  --fetch-news-sources stocktwits reddit telegram gdelt sec rss \
   --news-source-days 14 \
   --news-source-limit 20 \
   --format json
@@ -49,7 +49,7 @@ Run when `scripts/news_sources.py` or `stocksnet/news_sources.py` changed.
 
 ```bash
 uv run python scripts/news_sources.py list-sources
-uv run python scripts/news_sources.py fetch INTC.US --sources stocktwits reddit gdelt sec rss --days 14 --limit 20
+uv run python scripts/news_sources.py fetch INTC.US --sources stocktwits reddit telegram gdelt sec rss --days 14 --limit 20
 ```
 
 Check that source failures are reported in `source_status` and do not become directional signals.

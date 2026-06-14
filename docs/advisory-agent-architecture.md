@@ -10,7 +10,9 @@ The first implementation is deterministic:
 - No direct use of secrets outside the existing data CLIs.
 - Every final decision requires human approval.
 
-## CLI
+## Agent-Run Workflow
+
+The primary interface is natural-language interaction with the project agent. The commands below are reproducible internal execution paths for the agent, not a requirement that the human operator run scripts manually.
 
 Analyze from saved JSON evidence:
 
@@ -47,7 +49,7 @@ uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --format markdown
 Merge supplemental news sources:
 
 ```bash
-uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit gdelt sec rss --output data/nvda-news-bundle.json
+uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit telegram gdelt sec rss --output data/nvda-news-bundle.json
 uv run python scripts/advisor.py analyze NVDA.US --fetch-eodhd --news-json data/nvda-news-bundle.json
 ```
 
@@ -82,7 +84,7 @@ The final object is a `PortfolioDecision` with:
 
 Project-scoped custom agents live under [.codex/agents](/Users/hyeon/projects/stocksnet/.codex/agents).
 
-When starting from a natural-language request, generate a ready-to-use prompt. The default prompt is parallel subagent debate:
+When handing a natural-language request to another agent context, generate a ready-to-use prompt. The default prompt is parallel subagent debate:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
