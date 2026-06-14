@@ -243,6 +243,33 @@ def macro_packet(dossier: dict[str, Any], fed_dossier: dict[str, Any] | None = N
         if fomc_docs:
             evidence.append(f"Official FOMC documents supplied: {len(fomc_docs)}.")
 
+    commodities = dossier.get("commodities") if isinstance(dossier.get("commodities"), dict) else {}
+    for code, payload in commodities.items():
+        rows = [
+            row
+            for row in _items(payload)
+            if isinstance(row, dict) and _number(row.get("adjusted_close") or row.get("close")) is not None
+        ]
+        rows.sort(key=lambda row: str(row.get("date") or row.get("datetime") or ""))
+        if not rows:
+            continue
+        latest = _number(rows[-1].get("adjusted_close") or rows[-1].get("close"))
+        first = _number(rows[0].get("adjusted_close") or rows[0].get("close"))
+        if latest is None:
+            continue
+        if first and len(rows) > 1:
+            change = latest / first - 1
+            evidence.append(f"{code} commodity: latest {latest:.2f}, period change {change:+.1%}.")
+            if str(code).upper() in {"WTI", "BRENT"}:
+                if change >= 0.20:
+                    score -= 0.08
+                    risks.append(f"{code} oil price rose sharply; check inflation and margin pressure for energy-sensitive holdings.")
+                elif change <= -0.25:
+                    score -= 0.03
+                    risks.append(f"{code} oil price fell sharply; verify whether this reflects demand weakness rather than benign disinflation.")
+        else:
+            evidence.append(f"{code} commodity latest close: {latest:.2f}.")
+
     if not indicators and not fred:
         missing.append("Fed/FRED macro dossier is missing.")
 
@@ -314,6 +341,37 @@ def price_packet(dossier: dict[str, Any]) -> EvidencePacket:
         risks.append("Large drawdown indicates trend or balance-sheet stress may be present.")
     if realized_vol is not None and realized_vol > 0.55:
         risks.append("High realized volatility requires smaller sizing and wider invalidation bands.")
+
+    technicals = dossier.get("technical") if isinstance(dossier.get("technical"), dict) else {}
+    for name, label, fields in (
+        ("rsi", "RSI", ("rsi", "value")),
+        ("macd", "MACD", ("macd", "value")),
+        ("sma", "SMA", ("sma", "value")),
+        ("ema", "EMA", ("ema", "value")),
+        ("volatility", "technical volatility", ("volatility", "value")),
+    ):
+        rows = _items(technicals.get(name))
+        latest_row = next((row for row in reversed(rows) if isinstance(row, dict)), None)
+        if latest_row is None:
+            continue
+        value = None
+        for field_name in fields:
+            value = _number(latest_row.get(field_name))
+            if value is not None:
+                break
+        if value is None:
+            continue
+        if name == "macd":
+            signal = _number(latest_row.get("signal"))
+            if signal is not None:
+                evidence.append(f"{label}: {value:.2f} vs signal {signal:.2f}.")
+                continue
+        evidence.append(f"{label}: {value:.2f}.")
+        if name == "rsi":
+            if value >= 70:
+                risks.append("RSI is extended; avoid treating momentum as a fresh entry signal without pullback confirmation.")
+            elif value <= 30:
+                evidence.append("RSI is oversold; check whether this reflects capitulation or deteriorating fundamentals.")
 
     return EvidencePacket(
         agent="price_technical_liquidity",

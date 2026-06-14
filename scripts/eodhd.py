@@ -410,10 +410,11 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
             "economic_events": api_get("/economic-events", {"from": from_date, "to": to_date, "country": args.event_country, "limit": args.event_limit}),
             "us_treasury_yield_curve": api_get("/ust/yield-rates", {"from": from_date, "to": to_date, "page[limit]": args.treasury_limit}),
         }
-    if args.commodities:
+    commodity_codes = symbols(args.commodities) if args.commodities is not None else ([] if args.skip_macro else ["WTI", "BRENT"])
+    if commodity_codes:
         payload["commodities"] = {
             code: api_get(f"/commodities/historical/{code}", {"from": from_date, "to": to_date, "interval": args.commodity_interval})
-            for code in symbols(args.commodities)
+            for code in commodity_codes
         }
     print_json(payload)
 
@@ -590,10 +591,10 @@ def build_parser() -> argparse.ArgumentParser:
     dossier.add_argument("--skip-macro", action="store_true")
     dossier.add_argument("--country", default="USA")
     dossier.add_argument("--event-country", default="US")
-    dossier.add_argument("--macro-indicators", nargs="*", default=["gdp_growth_annual", "inflation_consumer_prices_annual", "unemployment_total_percent", "real_interest_rate", "consumer_price_index", "debt_percent_gdp"])
+    dossier.add_argument("--macro-indicators", nargs="*", default=["gdp_growth_annual", "inflation_consumer_prices_annual", "unemployment_total_percent", "real_interest_rate"])
     dossier.add_argument("--event-limit", type=int, default=100)
     dossier.add_argument("--treasury-limit", type=int, default=260)
-    dossier.add_argument("--commodities", nargs="*", default=["WTI", "BRENT"])
+    dossier.add_argument("--commodities", nargs="*", help="Commodity codes to include; defaults to WTI and BRENT unless --skip-macro is used")
     dossier.add_argument("--commodity-interval", choices=("daily", "weekly", "monthly"), default="daily")
     dossier.set_defaults(func=command_equity_dossier)
 

@@ -104,6 +104,22 @@ def test_insufficient_prices_are_flagged():
     assert "Do not infer trend" in price_packet.do_not_use_claims[0]
 
 
+def test_price_packet_surfaces_supplied_technical_indicators():
+    dossier = _dossier()
+    dossier["technical"] = {
+        "rsi": [{"date": "2026-03-10", "rsi": 74.2}],
+        "macd": [{"date": "2026-03-10", "macd": 1.3, "signal": 0.8}],
+        "sma": [{"date": "2026-03-10", "sma": 155.0}],
+    }
+
+    decision = build_decision("AAPL.US", dossier, None)
+    price_packet = next(packet for packet in decision.packets if packet.agent == "price_technical_liquidity")
+
+    assert any("RSI: 74.20" in item for item in price_packet.key_evidence)
+    assert any("MACD: 1.30 vs signal 0.80" in item for item in price_packet.key_evidence)
+    assert any("RSI is extended" in item for item in price_packet.risks)
+
+
 def test_fed_dossier_informs_macro_packet():
     fed_dossier = {
         "fred": {
@@ -118,3 +134,19 @@ def test_fed_dossier_informs_macro_packet():
     macro = next(packet for packet in decision.packets if packet.agent == "macro_fed")
     assert macro.stance == "bearish"
     assert any("Fed target range" in item for item in macro.key_evidence)
+
+
+def test_macro_packet_summarizes_commodity_context():
+    dossier = _dossier()
+    dossier["commodities"] = {
+        "WTI": [
+            {"date": "2026-01-01", "close": 70.0},
+            {"date": "2026-06-14", "close": 88.0},
+        ]
+    }
+
+    decision = build_decision("AAPL.US", dossier, None)
+    macro = next(packet for packet in decision.packets if packet.agent == "macro_fed")
+
+    assert any("WTI commodity: latest 88.00, period change +25.7%" in item for item in macro.key_evidence)
+    assert any("oil price rose sharply" in item for item in macro.risks)
