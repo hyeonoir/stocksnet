@@ -32,9 +32,10 @@ def write_or_print(payload: Any, output: str | None) -> None:
 
 
 def command_list_sources(args: argparse.Namespace) -> None:
-    from stocksnet.news_sources import DEFAULT_SOURCES, load_registry
+    from stocksnet.news_sources import DEFAULT_SOURCES, load_registry, load_telegram_registry
 
     registry = load_registry(args.registry_json)
+    telegram_registry = load_telegram_registry(args.telegram_registry_json)
     payload = {
         "adapters": [
             {"source": source, "enabled_by_default": True}
@@ -42,11 +43,15 @@ def command_list_sources(args: argparse.Namespace) -> None:
         ],
         "credentials": {
             "EODHD_API_KEY": bool(os.environ.get("EODHD_API_KEY") or os.environ.get("EODHD_API_TOKEN")),
-            "ALPHA_VANTAGE_API_KEY": bool(os.environ.get("ALPHA_VANTAGE_API_KEY")),
+            "TELEGRAM_API_ID": bool(os.environ.get("TELEGRAM_API_ID")),
+            "TELEGRAM_API_HASH": bool(os.environ.get("TELEGRAM_API_HASH")),
+            "TELEGRAM_SESSION": bool(os.environ.get("TELEGRAM_SESSION")),
             "yfinance_installed": _module_available("yfinance"),
+            "telethon_installed": _module_available("telethon"),
         },
         "rss_sources": registry.get("rss_sources", []),
-        "subreddits": registry.get("subreddits", []),
+        "reddit_sources": registry.get("reddit_sources", registry.get("subreddits", [])),
+        "telegram_channels": telegram_registry.get("channels", []),
         "global_news_queries": registry.get("global_news_queries", []),
     }
     print_json(payload)
@@ -71,10 +76,46 @@ def command_fetch(args: argparse.Namespace) -> None:
         days=args.days,
         limit=args.limit,
         registry_path=args.registry_json,
+        telegram_registry_path=args.telegram_registry_json,
         manual_paths=args.manual_json,
         include_global=args.include_global_rss,
     )
     write_or_print(payload, args.output)
+
+
+def command_discover(args: argparse.Namespace) -> None:
+    from stocksnet.news_sources import build_discovery_bundle
+
+    payload = build_discovery_bundle(
+        request=args.request,
+        themes=args.theme,
+        sources=args.sources,
+        from_date=args.from_date,
+        to_date=args.to_date,
+        days=args.days,
+        limit=args.limit,
+        top=args.top,
+        registry_path=args.registry_json,
+        telegram_registry_path=args.telegram_registry_json,
+        include_global=args.include_global_sources,
+        half_life_days=args.half_life_days,
+        min_sources=args.min_sources,
+        min_score=args.min_score,
+        min_trusted_sources=args.min_trusted_sources,
+        asset_scope=args.asset_scope,
+        validate_instruments=args.validate_instruments,
+        instrument_validation_limit=args.instrument_validation_limit,
+    )
+    write_or_print(payload, args.output)
+
+
+def command_telegram_auth(args: argparse.Namespace) -> None:
+    from stocksnet.news_sources import authorize_telegram_session
+
+    print_json(authorize_telegram_session(
+        phone=args.phone,
+        reset_session=args.reset_session,
+    ))
 
 
 def command_manual_template(args: argparse.Namespace) -> None:
@@ -113,6 +154,7 @@ def command_manual_article(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Read-only multi-source news ingestion CLI")
     parser.add_argument("--registry-json", help="Path to news source registry JSON")
+    parser.add_argument("--telegram-registry-json", help="Path to Telegram channel registry JSON")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     list_sources = subparsers.add_parser("list-sources", help="List configured news adapters and registry sources")
@@ -120,15 +162,64 @@ def build_parser() -> argparse.ArgumentParser:
 
     fetch = subparsers.add_parser("fetch", help="Fetch and normalize a multi-source news bundle")
     fetch.add_argument("ticker")
-    fetch.add_argument("--sources", nargs="*", help="Sources or comma-separated sources. Use all, eodhd, alpha_vantage, yfinance, stocktwits, reddit, gdelt, sec, rss")
+    fetch.add_argument(
+        "--sources",
+        nargs="*",
+        help="Sources or comma-separated sources. Use all, eodhd, yfinance, stocktwits, reddit, telegram, gdelt, sec, rss",
+    )
     fetch.add_argument("--from", dest="from_date")
     fetch.add_argument("--to", dest="to_date")
     fetch.add_argument("--days", type=int, default=14)
     fetch.add_argument("--limit", type=int, default=20)
     fetch.add_argument("--manual-json", action="append", help="Manual article JSON/JSONL file; repeatable")
-    fetch.add_argument("--include-global-rss", action="store_true", help="Also include registry RSS sources tagged GLOBAL_MACRO")
+    fetch.add_argument(
+        "--include-global-sources",
+        "--include-global-rss",
+        dest="include_global_rss",
+        action="store_true",
+        help="Also include registry sources tagged GLOBAL_MACRO",
+    )
     fetch.add_argument("--output", help="Write bundle JSON to this path")
     fetch.set_defaults(func=command_fetch)
+
+    discover = subparsers.add_parser("discover", help="Discover candidate tickers from source-driven news flow")
+    discover.add_argument(
+        "--sources",
+        nargs="*",
+        help="Discovery sources or comma-separated sources. Use all, eodhd, yfinance, stocktwits, reddit, telegram, gdelt, rss",
+    )
+    discover.add_argument("--from", dest="from_date")
+    discover.add_argument("--to", dest="to_date")
+    discover.add_argument("--request", help="Original natural-language discovery request; used to infer requested themes")
+    discover.add_argument("--theme", action="append", help="Required theme filter; repeatable or comma-separated, e.g. ai,semiconductor")
+    discover.add_argument("--days", type=int, default=3)
+    discover.add_argument("--limit", type=int, default=20, help="Per-source item limit")
+    discover.add_argument("--top", type=int, default=30, help="Maximum candidates to return")
+    discover.add_argument("--half-life-days", type=float, default=2.0, help="Time-decay half-life for source mentions")
+    discover.add_argument("--min-sources", type=int, default=2, help="Minimum unique sources per candidate")
+    discover.add_argument("--min-trusted-sources", type=int, default=1, help="Minimum unique trusted sources per candidate")
+    discover.add_argument("--min-score", type=float, default=0.0, help="Minimum candidate score")
+    discover.add_argument(
+        "--asset-scope",
+        choices=["equity", "equity_or_etf", "all"],
+        default="equity",
+        help="Instrument scope after quote metadata validation",
+    )
+    discover.add_argument(
+        "--validate-instruments",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Validate top candidates with quote metadata before returning results",
+    )
+    discover.add_argument("--instrument-validation-limit", type=int, help="Maximum ranked candidates to instrument-validate; defaults to --top")
+    discover.add_argument(
+        "--include-global-sources",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Include sources tagged GLOBAL_MACRO where applicable",
+    )
+    discover.add_argument("--output", help="Write discovery JSON to this path")
+    discover.set_defaults(func=command_discover)
 
     template = subparsers.add_parser("manual-template", help="Print a manual article JSON template")
     template.add_argument("ticker")
@@ -149,6 +240,11 @@ def build_parser() -> argparse.ArgumentParser:
     manual.add_argument("--trust-tier", default="user_supplied")
     manual.add_argument("--output-jsonl", help="Append normalized article JSON to this JSONL file")
     manual.set_defaults(func=command_manual_article)
+
+    telegram_auth = subparsers.add_parser("telegram-auth", help="Authorize or refresh the local Telethon session")
+    telegram_auth.add_argument("--phone", help="Phone number for user-session auth, e.g. +8210...")
+    telegram_auth.add_argument("--reset-session", action="store_true", help="Remove the existing Telethon session before auth")
+    telegram_auth.set_defaults(func=command_telegram_auth)
 
     return parser
 

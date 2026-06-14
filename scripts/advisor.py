@@ -82,6 +82,10 @@ def _fetch_eodhd_dossier(args: argparse.Namespace) -> dict[str, Any]:
             "economic_events": eodhd.api_get("/economic-events", {"from": from_date, "to": to_date, "country": args.event_country, "limit": 50}),
             "us_treasury_yield_curve": eodhd.api_get("/ust/yield-rates", {"from": from_date, "to": to_date, "page[limit]": 120}),
         }
+        payload["commodities"] = {
+            code: eodhd.api_get(f"/commodities/historical/{code}", {"from": from_date, "to": to_date, "interval": "daily"})
+            for code in ("WTI", "BRENT")
+        }
     return payload
 
 
@@ -144,6 +148,7 @@ def command_analyze(args: argparse.Namespace) -> None:
             to_date=args.to_date,
             days=args.news_source_days or args.days,
             limit=args.news_source_limit,
+            telegram_registry_path=args.telegram_registry_json,
             manual_paths=args.manual_news_json,
             include_global=args.include_global_news_rss,
         )
@@ -156,6 +161,7 @@ def command_analyze(args: argparse.Namespace) -> None:
             to_date=args.to_date,
             days=args.news_source_days or args.days,
             limit=args.news_source_limit,
+            telegram_registry_path=args.telegram_registry_json,
             manual_paths=args.manual_news_json,
             include_global=args.include_global_news_rss,
         )
@@ -187,11 +193,18 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--news-limit", type=int, default=20)
     analyze.add_argument("--news-word-limit", type=int, default=20)
     analyze.add_argument("--news-json", action="append", help="Supplemental news bundle JSON from scripts/news_sources.py fetch")
-    analyze.add_argument("--fetch-news-sources", nargs="*", help="Fetch supplemental sources: all, eodhd, alpha_vantage, yfinance, stocktwits, reddit, gdelt, sec, rss")
+    analyze.add_argument("--fetch-news-sources", nargs="*", help="Fetch supplemental sources: all, eodhd, yfinance, stocktwits, reddit, telegram, gdelt, sec, rss")
     analyze.add_argument("--manual-news-json", action="append", help="Manual article JSON/JSONL file to merge into news analysis")
+    analyze.add_argument("--telegram-registry-json", help="Path to Telegram channel registry JSON")
     analyze.add_argument("--news-source-days", type=int, help="Lookback window for supplemental news sources")
     analyze.add_argument("--news-source-limit", type=int, default=20)
-    analyze.add_argument("--include-global-news-rss", action="store_true")
+    analyze.add_argument(
+        "--include-global-news-sources",
+        "--include-global-news-rss",
+        dest="include_global_news_rss",
+        action="store_true",
+        help="Include registry sources tagged GLOBAL_MACRO",
+    )
     analyze.add_argument("--skip-macro", action="store_true")
     analyze.add_argument("--country", default="USA")
     analyze.add_argument("--event-country", default="US")

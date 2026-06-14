@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
+import json
 import sys
 from pathlib import Path
 
@@ -13,17 +15,24 @@ if str(ROOT_DIR) not in sys.path:
 
 
 def command_prompt(args: argparse.Namespace) -> None:
-    from stocksnet.agent_prompt import build_codex_prompt, infer_ticker
+    from stocksnet.agent_prompt import build_codex_prompt, resolve_ticker
 
     request = " ".join(args.request)
-    ticker = args.ticker or infer_ticker(request)
+    resolution = None if args.ticker else resolve_ticker(request, online=not args.offline_symbol_resolution)
+    ticker = args.ticker or resolution.ticker
+    if args.print_resolution:
+        payload = {"ticker": ticker, "override": bool(args.ticker)}
+        if resolution:
+            payload["resolution"] = asdict(resolution)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
     if args.print_ticker:
         if not ticker:
-            raise SystemExit("Could not infer ticker. Pass --ticker.")
+            raise SystemExit("Could not resolve ticker. Run with --print-resolution or pass --ticker.")
         print(ticker)
         return
-    parallel_subagents = True if args.parallel_subagents else None
-    print(build_codex_prompt(request, ticker, parallel_subagents=parallel_subagents))
+    parallel_subagents = False if args.serial_roles else None
+    print(build_codex_prompt(request, ticker, parallel_subagents=parallel_subagents, resolution=resolution))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -31,10 +40,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("request", nargs="+", help="Natural-language request, e.g. '인텔 투자 의견 제시'")
     parser.add_argument("--ticker", help="Explicit ticker override, e.g. INTC.US")
     parser.add_argument("--print-ticker", action="store_true", help="Only print inferred ticker")
+    parser.add_argument("--print-resolution", action="store_true", help="Print ticker resolution details as JSON")
     parser.add_argument(
-        "--parallel-subagents",
+        "--offline-symbol-resolution",
         action="store_true",
-        help="Generate a prompt that may use Codex subagents; use only after the user explicitly requested parallel agents.",
+        help="Do not use public Yahoo Finance search for company-name-to-ticker resolution.",
+    )
+    parser.add_argument(
+        "--serial-roles",
+        action="store_true",
+        help="Force a serial role-review prompt when subagent tools should not be used.",
     )
     parser.set_defaults(func=command_prompt)
     return parser

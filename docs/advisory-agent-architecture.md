@@ -10,7 +10,9 @@ The first implementation is deterministic:
 - No direct use of secrets outside the existing data CLIs.
 - Every final decision requires human approval.
 
-## CLI
+## Agent-Run Workflow
+
+The primary interface is natural-language interaction with the project agent. The commands below are reproducible internal execution paths for the agent, not a requirement that the human operator run scripts manually.
 
 Analyze from saved JSON evidence:
 
@@ -47,7 +49,7 @@ uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --format markdown
 Merge supplemental news sources:
 
 ```bash
-uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit gdelt sec rss --output data/nvda-news-bundle.json
+uv run python scripts/news_sources.py fetch NVDA.US --sources stocktwits reddit telegram gdelt sec rss --output data/nvda-news-bundle.json
 uv run python scripts/advisor.py analyze NVDA.US --fetch-eodhd --news-json data/nvda-news-bundle.json
 ```
 
@@ -65,7 +67,7 @@ The implementation in [stocksnet/advisory.py](/Users/hyeon/projects/stocksnet/st
 
 `news_event` consumes `news.analysis` when the EODHD dossier already contains it. Otherwise it derives the same structure from raw `news.articles`, `news.sentiment`, and `news.word_weights` through [stocksnet/news.py](/Users/hyeon/projects/stocksnet/stocksnet/news.py). The packet intentionally treats low coverage and missing sentiment trend as evidence-quality limits, not as directional signals.
 
-Supplemental source bundles from [scripts/news_sources.py](/Users/hyeon/projects/stocksnet/scripts/news_sources.py) can be merged through `--news-json`, `--fetch-news-sources`, or `--manual-news-json`. These bundles preserve source labels, publisher, source type, and trust tier before the final deterministic news analysis is recomputed.
+Supplemental source bundles from [scripts/news_sources.py](/Users/hyeon/projects/stocksnet/scripts/news_sources.py) can be merged through `--news-json`, `--fetch-news-sources`, or `--manual-news-json`. These bundles preserve source labels, publisher, source type, trust tier, and per-adapter `source_status` before the final deterministic news analysis is recomputed. Source failures are retained in the final advisory object so agents can distinguish "not checked" from "no adverse evidence found."
 
 The final object is a `PortfolioDecision` with:
 
@@ -77,29 +79,36 @@ The final object is a `PortfolioDecision` with:
 - `confidence`
 - `requires_human_approval`
 - role-level `packets`
+- supplemental `source_status`
 
-## Codex Subagents And Serial Role Review
+## Codex Subagents And Role Review
 
 Project-scoped custom agents live under [.codex/agents](/Users/hyeon/projects/stocksnet/.codex/agents).
 
-When starting from a natural-language request, generate a ready-to-use prompt:
+When handing a natural-language request to another agent context, generate a ready-to-use prompt. The default prompt is parallel subagent debate:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
 ```
 
-Ordinary investment-view requests should not invoke subagent tools unless the user explicitly asks for parallel agents, Codex subagents, separate agent roles, or an agent debate. In the default path, run `scripts/advisor.py` once and simulate the same roles serially from the resulting `PortfolioDecision.packets`.
-
-When the user explicitly requests parallel agent execution, generate a parallel-aware prompt:
+Natural-language investment-view requests should fully use this project and its role agents by default. The entry point treats ticker resolution as part of the workflow: it checks explicit tickers and local hints first, then uses public Yahoo Finance symbol search for company names not known locally. Inspect the resolver output when needed:
 
 ```bash
-uv run python scripts/agent_prompt.py "인텔 투자 의견을 병렬 에이전트 토론으로 제시" --parallel-subagents
+uv run python scripts/agent_prompt.py "Palantir 투자 의견 제시" --print-resolution
 ```
 
-Use a prompt like this only after that explicit request:
+Run `scripts/advisor.py` once in the main context, then fan out the same evidence to the specialist roles for parallel interpretation and challenge. Do not let each subagent independently refetch the same APIs.
+
+If the active Codex surface cannot call subagent tools, generate a serial fallback prompt:
+
+```bash
+uv run python scripts/agent_prompt.py "인텔 투자 의견 제시" --serial-roles
+```
+
+Use a prompt like:
 
 ```text
-The user explicitly requested parallel agent execution. Use Codex subagents for this advisory review. Spawn:
+Use Codex subagents for this advisory review by default after the main context collects data once. Spawn:
 - data_quality_quant
 - macro_fed_quant
 - price_technical_quant
@@ -111,11 +120,14 @@ The user explicitly requested parallel agent execution. Use Codex subagents for 
 Wait for all results, then use portfolio_cio_quant to synthesize a final advisory decision. Do not place orders.
 ```
 
-For efficiency, collect EODHD, Fed/FRED, news, and portfolio evidence once in the main context before fan-out. Subagents should interpret, challenge, and synthesize the shared JSON evidence; they should not independently refetch the same APIs unless a source-specific failure needs diagnosis.
+For efficiency, collect EODHD, Fed/FRED, news, and portfolio evidence once in the main context before fan-out. Subagents should interpret, challenge, and synthesize the shared JSON evidence; they should not independently refetch the same APIs unless a source-specific failure needs diagnosis. The structured packet is an audit summary, not a muzzle: role agents should preserve useful qualitative judgment, cite the source fields they rely on, and state objections or uncertainty in prose. If subagent tools are unavailable or blocked, simulate the same roles serially and state that limitation.
+
+For auditability, save run artifacts under `data/advisory-runs/`. A discovery request should leave at least `discovery.json`, candidate `*.advisory.json` files for reviewed tickers, and any available `agent_reviews/*.md` role notes. The directory is ignored by git and is intended for local evidence retention, not public sharing.
 
 ## Quant Safety Rules
 
-- A data-quality failure blocks new exposure.
+- A hard data-quality failure, such as ticker mismatch or unusable price/fundamental evidence, blocks new exposure.
+- Source failures, sparse news, and weak attribution cap confidence and claim scope. They do not prohibit an evidence-limited opinion, and they must not be interpreted as bullish or bearish facts.
 - Technical signals are timing and risk overlays, not standalone alpha.
 - Fed/FRED official data should be the policy-regime source of truth; EODHD macro and news are supporting layers.
 - Fundamentals must not be used in backtests unless filing availability is known.

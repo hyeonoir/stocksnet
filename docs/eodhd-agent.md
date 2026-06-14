@@ -167,8 +167,8 @@ The dossier includes:
 - Earnings calendar and earnings trends
 - Raw news, sentiment, word weights, and normalized news analysis
 - RSI, MACD, SMA, EMA, and volatility by default
-- Macro indicators, US economic events, US Treasury yield curve
-- WTI and Brent commodity history by default
+- Core macro indicators, US economic events, US Treasury yield curve
+- WTI and Brent commodity history by default when macro is included; advisory macro packets summarize latest level and period change
 
 Use `--skip-macro` or reduce limits when API call budget matters.
 
