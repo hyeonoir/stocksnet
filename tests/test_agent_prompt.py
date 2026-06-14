@@ -1,11 +1,53 @@
-from stocksnet.agent_prompt import build_codex_prompt, infer_ticker, requests_parallel_agents
+from stocksnet import agent_prompt
+from stocksnet.agent_prompt import build_codex_prompt, infer_ticker, requests_parallel_agents, resolve_ticker
 
 
 def test_infer_ticker_from_korean_company_name():
     assert infer_ticker("인텔 투자 의견 제시") == "INTC.US"
 
 
-def test_build_codex_prompt_defaults_to_serial_roles_and_commands():
+def test_resolve_ticker_uses_dynamic_yahoo_search(monkeypatch):
+    def fake_search(query: str, max_results: int = 8):
+        assert query == "Palantir"
+        assert max_results == 8
+        return [
+            {
+                "symbol": "PLTR",
+                "exchange": "NMS",
+                "quoteType": "EQUITY",
+                "longname": "Palantir Technologies Inc.",
+                "score": 21929,
+            }
+        ]
+
+    monkeypatch.setattr(agent_prompt, "yahoo_search_quotes", fake_search)
+
+    resolution = resolve_ticker("Palantir 투자 의견 제시")
+
+    assert resolution.ticker == "PLTR.US"
+    assert resolution.method == "yahoo_search"
+    assert resolution.confidence == "high"
+    assert resolution.candidates[0].name == "Palantir Technologies Inc."
+
+
+def test_infer_ticker_uses_dynamic_resolution(monkeypatch):
+    monkeypatch.setattr(
+        agent_prompt,
+        "yahoo_search_quotes",
+        lambda query, max_results=8: [{"symbol": "PLTR", "exchange": "NMS", "quoteType": "EQUITY"}],
+    )
+
+    assert infer_ticker("Palantir 투자 의견") == "PLTR.US"
+
+
+def test_build_codex_prompt_does_not_fail_when_ticker_is_unresolved():
+    prompt = build_codex_prompt("상장사가 애매한 회사 투자 의견")
+
+    assert "<RESOLVE_TICKER>" in prompt
+    assert "--print-resolution" in prompt
+
+
+def test_build_codex_prompt_defaults_to_parallel_subagent_debate_and_commands():
     prompt = build_codex_prompt("인텔 투자 의견 제시")
 
     assert "INTC.US" in prompt
@@ -13,12 +55,21 @@ def test_build_codex_prompt_defaults_to_serial_roles_and_commands():
     assert "portfolio_cio_quant" in prompt
     assert "scripts/advisor.py analyze INTC.US" in prompt
     assert "--fetch-news-sources stocktwits reddit gdelt sec rss" in prompt
+    assert "기본 모드는 병렬 role review" in prompt
+    assert "독립 컨텍스트로 병렬 실행" in prompt
+    assert "중복 호출하지 않게 한다" in prompt
+
+
+def test_build_codex_prompt_can_force_serial_fallback():
+    prompt = build_codex_prompt("인텔 투자 의견 제시", parallel_subagents=False)
+
+    assert "직렬 역할 검토 모드" in prompt
     assert "subagent 도구를 호출하지 않는다" in prompt
 
 
-def test_build_codex_prompt_allows_subagents_when_explicitly_requested():
+def test_detects_explicit_parallel_agent_language():
     prompt = build_codex_prompt("인텔 투자 의견을 병렬 에이전트 토론으로 제시")
 
     assert requests_parallel_agents("인텔 투자 의견을 병렬 에이전트 토론으로 제시")
-    assert "Codex subagent 도구를 사용할 수 있다" in prompt
+    assert "기본 모드는 병렬 role review" in prompt
     assert "중복 호출하지 않게 한다" in prompt
