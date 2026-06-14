@@ -1,0 +1,35 @@
+{
+  "channels": [
+    "@kwusa",
+    "@KiwoomResearch",
+    "@skitteam",
+    "@eugene2team",
+    "@eqmirae",
+    "@meritz_research",
+    "@merITz_tech",
+    "@HanaResearch",
+    "@ITforYouFromHana",
+    "@globaletfi",
+    "@shinhanresearch",
+    "@hyungkeunryu",
+    "@yuantaresearch",
+    "@hedgecat0301",
+    "@thekobeissiletter"
+  ],
+  "schema": {
+    "source_id": "stable internal id, e.g. telegram_broker_research_1",
+    "publisher": "Human-readable source name",
+    "entity": "@public_channel_username or https://t.me/public_channel_username",
+    "enabled": true,
+    "trust_tier": "broker_research | primary_official | media | analyst | messaging_channel",
+    "entity_hints": ["GLOBAL_MACRO", "AAPL", "AAPL.US"],
+    "tags": ["telegram", "macro", "broker_research"],
+    "query": "Optional Telegram server-side search query. Defaults to ticker root."
+  },
+  "notes": [
+    "Keep this file to public channels or channels your account is allowed to read.",
+    "Do not commit private invitation links or subscriber-only scraped text.",
+    "Set enabled=false for experimental channels until source quality is reviewed.",
+    "Use GLOBAL_MACRO for market-wide channels that should be included with --include-global-sources."
+  ]
+}

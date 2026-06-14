@@ -46,7 +46,43 @@
       "tags": ["macro", "fed"]
     }
   ],
-  "subreddits": ["wallstreetbets", "stocks", "investing"],
+  "reddit_sources": [
+    {
+      "subreddit": "stocks",
+      "trust_tier": "social_chatter",
+      "time_filter": "week",
+      "query_templates": ["{root}", "{ticker}"],
+      "tags": ["reddit", "stocks", "retail_sentiment"]
+    },
+    {
+      "subreddit": "investing",
+      "trust_tier": "social_chatter",
+      "time_filter": "week",
+      "query_templates": ["{root}", "{ticker}"],
+      "tags": ["reddit", "investing", "retail_sentiment"]
+    },
+    {
+      "subreddit": "SecurityAnalysis",
+      "trust_tier": "community_research",
+      "time_filter": "month",
+      "query_templates": ["{root}", "{ticker}"],
+      "tags": ["reddit", "security_analysis", "long_form"]
+    },
+    {
+      "subreddit": "ValueInvesting",
+      "trust_tier": "community_research",
+      "time_filter": "month",
+      "query_templates": ["{root}", "{ticker}"],
+      "tags": ["reddit", "value_investing", "long_form"]
+    },
+    {
+      "subreddit": "wallstreetbets",
+      "trust_tier": "speculative_social_chatter",
+      "time_filter": "week",
+      "query_templates": ["{root}", "{ticker}"],
+      "tags": ["reddit", "wallstreetbets", "speculative_chatter"]
+    }
+  ],
   "global_news_queries": [
     "Federal Reserve interest rates inflation",
     "S&P 500 earnings GDP economic outlook",

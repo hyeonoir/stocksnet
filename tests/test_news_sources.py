@@ -1,6 +1,23 @@
 import json
+import threading
 
-from stocksnet.news_sources import build_news_bundle, load_manual_articles, merge_news_bundle, parse_rss_feed
+from stocksnet.news_sources import (
+    DEFAULT_SOURCES,
+    build_discovery_bundle,
+    build_news_bundle,
+    common_failure_reason,
+    extract_symbols_from_text,
+    fetch_reddit,
+    fetch_telegram,
+    load_manual_articles,
+    merge_news_bundle,
+    parse_rss_feed,
+    quote_type_allowed,
+    score_discovery_candidates,
+    symbols_from_article_payload,
+    telegram_channels_from_registry,
+    yfinance_symbol_for_ticker,
+)
 
 
 def test_load_manual_articles_from_jsonl(tmp_path):
@@ -75,3 +92,322 @@ def test_build_news_bundle_manual_only_and_merge(tmp_path):
 
     assert merged["news"]["articles"][0]["title"] == "Company raises guidance"
     assert merged["news"]["analysis"]["article_count_deduped"] == 1
+
+
+def test_build_news_bundle_fetches_sources_in_parallel(monkeypatch):
+    lock = threading.Lock()
+    both_started = threading.Event()
+    started: list[str] = []
+
+    def mark_started(source: str) -> None:
+        with lock:
+            started.append(source)
+            if len(started) == 2:
+                both_started.set()
+        if not both_started.wait(1.0):
+            raise AssertionError("source fetches did not overlap")
+
+    def fake_eodhd(ticker, from_date, to_date, limit):
+        mark_started("eodhd")
+        return {
+            "articles": [{"title": "EODHD article", "symbols": [ticker], "source": "eodhd"}],
+            "sentiment": {"ok": True},
+            "status": {"ok": True, "count": 1},
+        }
+
+    def fake_stocktwits(ticker, limit):
+        mark_started("stocktwits")
+        return {
+            "articles": [{"title": "StockTwits article", "symbols": [ticker], "source": "stocktwits"}],
+            "status": {"ok": True, "count": 1},
+        }
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd", fake_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits", fake_stocktwits)
+
+    bundle = build_news_bundle("NVDA.US", sources=["eodhd", "stocktwits"], to_date="2026-06-14")
+
+    assert started == ["eodhd", "stocktwits"] or started == ["stocktwits", "eodhd"]
+    assert bundle["source_status"]["eodhd"]["ok"] is True
+    assert bundle["source_status"]["stocktwits"]["ok"] is True
+    assert "duration_seconds" in bundle["source_status"]["eodhd"]
+    assert [article["source"] for article in bundle["articles"]] == ["eodhd", "stocktwits"]
+
+
+def test_build_news_bundle_isolates_source_exceptions(monkeypatch):
+    def fail_eodhd(ticker, from_date, to_date, limit):
+        raise RuntimeError("provider exploded")
+
+    def fake_stocktwits(ticker, limit):
+        return {
+            "articles": [{"title": "StockTwits article", "symbols": [ticker], "source": "stocktwits"}],
+            "status": {"ok": True, "count": 1},
+        }
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd", fail_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits", fake_stocktwits)
+
+    bundle = build_news_bundle("NVDA.US", sources=["eodhd", "stocktwits"], to_date="2026-06-14")
+
+    assert bundle["source_status"]["eodhd"]["ok"] is False
+    assert bundle["source_status"]["eodhd"]["exception_type"] == "RuntimeError"
+    assert bundle["source_status"]["stocktwits"]["ok"] is True
+    assert [article["source"] for article in bundle["articles"]] == ["stocktwits"]
+
+
+def test_default_sources_remove_alpha_vantage_and_include_telegram():
+    assert "alpha_vantage" not in DEFAULT_SOURCES
+    assert "telegram" in DEFAULT_SOURCES
+
+
+def test_fetch_telegram_reports_missing_credentials(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_API_ID", raising=False)
+    monkeypatch.delenv("TELEGRAM_API_HASH", raising=False)
+
+    result = fetch_telegram("NVDA.US", "2026-06-01", "2026-06-14", 5)
+
+    assert result["articles"] == []
+    assert result["status"]["ok"] is False
+    assert "TELEGRAM_API_ID" in result["status"]["reason"]
+
+
+def test_fetch_reddit_marks_subreddit_ok_when_rss_fallback_succeeds(monkeypatch):
+    def fail_json(*args, **kwargs):
+        raise ValueError("blocked")
+
+    rss = """<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <title>INTC foundry discussion</title>
+        <content>Reddit discussion text.</content>
+        <published>2026-06-14T02:00:00+00:00</published>
+        <link href="https://www.reddit.com/r/stocks/comments/test"/>
+      </entry>
+    </feed>
+    """
+    monkeypatch.setattr("stocksnet.news_sources.fetch_json", fail_json)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_text", lambda *args, **kwargs: rss)
+
+    result = fetch_reddit(
+        "INTC.US",
+        {"reddit_sources": [{"subreddit": "stocks", "query_templates": ["{root}"]}]},
+        5,
+    )
+
+    assert result["status"]["ok"] is True
+    assert result["status"]["subreddits"]["stocks"]["ok"] is True
+    assert result["articles"][0]["publisher"] == "Reddit r/stocks"
+
+
+def test_telegram_registry_accepts_string_channels():
+    channels = telegram_channels_from_registry({"channels": ["@kwusa"]})
+
+    assert channels[0]["entity"] == "@kwusa"
+    assert channels[0]["source_id"] == "telegram_kwusa"
+
+
+def test_telegram_bot_failure_reason_recommends_user_session():
+    status = {
+        "channels": {
+            "telegram_test": {
+                "ok": False,
+                "reason": "The API access for bot users is restricted. The method you tried to invoke cannot be executed as a bot",
+            }
+        }
+    }
+
+    reason = common_failure_reason(status, "channels")
+
+    assert "authenticated as a bot" in reason
+    assert "--reset-session --phone" in reason
+
+
+def test_discovery_symbol_extraction_filters_common_noise():
+    payload = {
+        "title": "NIKE (NKE) downgraded at RBC; READ MORE on NYSE",
+        "content": "NYSE: LLY and $NVDA mentioned, but READ is not a ticker.",
+        "source": "eodhd",
+        "source_type": "news_api",
+    }
+
+    assert set(symbols_from_article_payload(payload)) == {"NKE.US", "LLY.US", "NVDA.US"}
+    assert extract_symbols_from_text("READ MORE NYSE API", include_plain_uppercase=True) == []
+
+
+def test_discovery_trusted_source_gate_filters_social_only_candidates():
+    articles = [
+        {
+            "date": "2026-06-14T02:00:00+00:00",
+            "title": "$NVDA trending on StockTwits",
+            "content": "$NVDA",
+            "symbols": ["NVDA.US"],
+            "source": "stocktwits_trending_symbols",
+            "source_type": "social",
+            "trust_tier": "social_chatter",
+        }
+    ]
+
+    candidates = score_discovery_candidates(
+        articles,
+        as_of="2026-06-14",
+        half_life_days=2.0,
+        min_sources=1,
+        min_score=0.0,
+    )
+    filtered = score_discovery_candidates(
+        articles,
+        as_of="2026-06-14",
+        half_life_days=2.0,
+        min_sources=1,
+        min_score=0.0,
+        min_trusted_sources=1,
+    )
+
+    assert candidates[0]["quality_flags"] == ["single_source", "no_trusted_source", "social_only"]
+    assert candidates[0]["review_priority"] == "low"
+    assert filtered == []
+
+
+def test_instrument_scope_helpers():
+    assert yfinance_symbol_for_ticker("NVDA.US") == "NVDA"
+    assert yfinance_symbol_for_ticker("005930.KO") == "005930.KS"
+    assert quote_type_allowed("EQUITY", "equity") is True
+    assert quote_type_allowed("ETF", "equity") is False
+    assert quote_type_allowed("ETF", "equity_or_etf") is True
+
+
+def test_build_discovery_bundle_scores_candidates(monkeypatch):
+    def fake_eodhd(from_date, to_date, limit):
+        return {
+            "articles": [
+                {
+                    "date": "2026-06-14T01:00:00+00:00",
+                    "title": "NVIDIA and Microsoft lead AI capex",
+                    "symbols": ["NVDA.US", "MSFT.US"],
+                    "source": "eodhd",
+                    "publisher": "EODHD",
+                    "source_type": "news_api",
+                    "trust_tier": "market_data_vendor",
+                }
+            ],
+            "status": {"ok": True, "count": 1},
+        }
+
+    def fake_stocktwits(limit):
+        return {
+            "articles": [
+                {
+                    "date": "2026-06-14T02:00:00+00:00",
+                    "title": "$NVDA trending on StockTwits",
+                    "content": "$NVDA",
+                    "symbols": ["NVDA.US"],
+                    "source": "stocktwits_trending_symbols",
+                    "publisher": "StockTwits",
+                    "source_type": "social",
+                    "trust_tier": "social_chatter",
+                    "sentiment": {"polarity": 0.1},
+                }
+            ],
+            "status": {"ok": True, "count": 1},
+        }
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd_discovery", fake_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits_discovery", fake_stocktwits)
+
+    bundle = build_discovery_bundle(
+        sources=["eodhd", "stocktwits"],
+        to_date="2026-06-14",
+        min_sources=2,
+        validate_instruments=False,
+    )
+
+    assert bundle["candidates"][0]["ticker"] == "NVDA.US"
+    assert bundle["candidates"][0]["source_count"] == 2
+    assert bundle["candidates"][0]["trusted_source_count"] == 1
+    assert bundle["candidates"][0]["review_priority"] == "high"
+    assert bundle["source_status"]["eodhd"]["ok"] is True
+
+
+def test_build_discovery_bundle_fetches_sources_in_parallel(monkeypatch):
+    lock = threading.Lock()
+    both_started = threading.Event()
+    started: list[str] = []
+
+    def mark_started(source: str) -> None:
+        with lock:
+            started.append(source)
+            if len(started) == 2:
+                both_started.set()
+        if not both_started.wait(1.0):
+            raise AssertionError("discovery source fetches did not overlap")
+
+    def fake_eodhd(from_date, to_date, limit):
+        mark_started("eodhd")
+        return {"articles": [], "status": {"ok": True, "count": 0}}
+
+    def fake_stocktwits(limit):
+        mark_started("stocktwits")
+        return {"articles": [], "status": {"ok": True, "count": 0}}
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd_discovery", fake_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits_discovery", fake_stocktwits)
+
+    bundle = build_discovery_bundle(
+        sources=["eodhd", "stocktwits"],
+        to_date="2026-06-14",
+        validate_instruments=False,
+    )
+
+    assert started == ["eodhd", "stocktwits"] or started == ["stocktwits", "eodhd"]
+    assert bundle["source_status"]["eodhd"]["ok"] is True
+    assert bundle["source_status"]["stocktwits"]["ok"] is True
+    assert "duration_seconds" in bundle["source_status"]["stocktwits"]
+
+
+def test_build_discovery_bundle_isolates_source_exceptions(monkeypatch):
+    def fail_eodhd(from_date, to_date, limit):
+        raise RuntimeError("discovery provider exploded")
+
+    def fake_stocktwits(limit):
+        return {
+            "articles": [
+                {
+                    "date": "2026-06-14T02:00:00+00:00",
+                    "title": "$NVDA trending on StockTwits",
+                    "content": "$NVDA",
+                    "symbols": ["NVDA.US"],
+                    "source": "stocktwits_trending_symbols",
+                    "source_type": "social",
+                    "trust_tier": "social_chatter",
+                }
+            ],
+            "status": {"ok": True, "count": 1},
+        }
+
+    monkeypatch.setattr("stocksnet.news_sources.fetch_eodhd_discovery", fail_eodhd)
+    monkeypatch.setattr("stocksnet.news_sources.fetch_stocktwits_discovery", fake_stocktwits)
+
+    bundle = build_discovery_bundle(
+        sources=["eodhd", "stocktwits"],
+        to_date="2026-06-14",
+        min_sources=1,
+        min_trusted_sources=0,
+        validate_instruments=False,
+    )
+
+    assert bundle["source_status"]["eodhd"]["ok"] is False
+    assert bundle["source_status"]["eodhd"]["exception_type"] == "RuntimeError"
+    assert bundle["source_status"]["stocktwits"]["ok"] is True
+    assert bundle["candidates"][0]["ticker"] == "NVDA.US"
+
+
+def test_discovery_defaults_are_strict_review_queue():
+    bundle = build_discovery_bundle(sources=["none"], to_date="2026-06-14")
+
+    scoring = bundle["metadata"]["scoring"]
+    assert bundle["metadata"]["sources"] == []
+    assert scoring["half_life_days"] == 2.0
+    assert scoring["min_sources"] == 2
+    assert scoring["min_trusted_sources"] == 1
+    assert scoring["asset_scope"] == "equity"
+    assert scoring["instrument_validation_limit"] == 30

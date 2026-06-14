@@ -7,15 +7,23 @@ This project supports supplemental news inputs beyond EODHD. The implementation 
 Built-in adapters:
 
 - `eodhd`: EODHD `/news` and `/sentiments`.
-- `alpha_vantage`: Alpha Vantage `NEWS_SENTIMENT`; requires `ALPHA_VANTAGE_API_KEY`.
 - `yfinance`: Yahoo/yfinance news when the optional `yfinance` package is installed.
 - `stocktwits`: public StockTwits symbol stream.
-- `reddit`: public Reddit search JSON with RSS fallback for configured finance subreddits.
+- `reddit`: configured subreddit search with JSON and RSS fallback.
+- `telegram`: Telethon-based channel message search from configured Telegram channels.
 - `gdelt`: public GDELT DOC 2.0 article search.
 - `sec`: SEC company ticker mapping plus `data.sec.gov/submissions`.
 - `rss`: official RSS feeds from [config/news_sources.json](/Users/hyeon/projects/stocksnet/config/news_sources.json).
 
-The default registry includes NVIDIA Newsroom, NVIDIA Blog, Apple Newsroom, and Federal Reserve RSS feeds. Add company official feeds there instead of writing one-off collectors.
+The default registry includes NVIDIA Newsroom, NVIDIA Blog, Apple Newsroom, Federal Reserve RSS feeds, and Reddit source definitions. Add company official feeds there instead of writing one-off collectors.
+
+Telegram channels live in [config/telegram_channels.json](/Users/hyeon/projects/stocksnet/config/telegram_channels.json). Keep this file to public channels or channels your account may read, and disable experimental channels until their source quality is reviewed.
+
+## Collection Contract
+
+Ticker news and discovery workflows fetch independent source adapters in parallel, then merge results in the requested source order so downstream scoring remains deterministic. Each adapter keeps its own `source_status` entry; source failures are coverage limits and do not fail the whole bundle. `source_status` includes `duration_seconds` for source-level audit timing.
+
+Service-internal fan-out stays conservative. Reddit subreddit/query loops, GDELT query loops, RSS feed loops, and Telegram channel loops are not parallelized at the project layer because those requests share the same service-level rate limits and authentication policy.
 
 ## Commands
 
@@ -29,7 +37,7 @@ Fetch a supplemental bundle:
 
 ```bash
 uv run python scripts/news_sources.py fetch NVDA.US \
-  --sources alpha_vantage stocktwits reddit gdelt sec rss \
+  --sources stocktwits reddit telegram gdelt sec rss \
   --days 14 \
   --limit 20 \
   --output data/nvda-news-bundle.json
@@ -55,9 +63,70 @@ Fetch supplemental sources directly inside advisory:
 ```bash
 uv run python scripts/advisor.py analyze NVDA.US \
   --fetch-eodhd \
-  --fetch-news-sources stocktwits reddit gdelt sec rss \
+  --fetch-news-sources stocktwits reddit telegram gdelt sec rss \
   --manual-news-json data/manual-notes.jsonl
 ```
+
+Discover candidate stocks from all configured source flows:
+
+```bash
+uv run python scripts/news_sources.py discover \
+  --sources all \
+  --output data/discovery.json
+```
+
+The default discovery queue is strict: three-day lookback, 20 items per source, top 30 candidates, two-day decay half-life, at least two independent sources, at least one trusted source, and equity-only instrument validation. Override these only when deliberately widening or narrowing the review queue:
+
+```bash
+uv run python scripts/news_sources.py discover \
+  --sources all \
+  --min-sources 1 \
+  --min-trusted-sources 0 \
+  --asset-scope equity_or_etf
+```
+
+Discovery scoring applies source weights, trust-tier weights, and time decay. By default it validates top candidates with yfinance quote metadata and keeps only equities. Use `--asset-scope equity_or_etf` for ETFs or `--asset-scope all` for every detected instrument.
+
+## Telegram
+
+Telegram collection uses Telethon. Telethon creates a local session file and uses `TelegramClient(session, api_id, api_hash)` with async message iteration. Get `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from Telegram's API development flow, then fill `.env`:
+
+```dotenv
+TELEGRAM_API_ID=
+TELEGRAM_API_HASH=
+TELEGRAM_SESSION=.cache/telegram.session
+TELEGRAM_PHONE=
+```
+
+Authorize once:
+
+```bash
+uv run python scripts/news_sources.py telegram-auth --phone "+8210..."
+```
+
+Channel history collection requires a user session. Bot sessions cannot call Telegram history APIs for this workflow, so the project does not expose bot auth. If the status says the current session is authenticated as a bot, reset the session and authenticate by phone:
+
+```bash
+uv run python scripts/news_sources.py telegram-auth --reset-session --phone "+8210..."
+```
+
+You can also set `TELEGRAM_PHONE=+8210...` in `.env` and run `telegram-auth --reset-session`.
+
+Add public channels or channels your account may read to `config/telegram_channels.json`:
+
+```json
+{
+  "source_id": "telegram_example_research",
+  "publisher": "Example Research Channel",
+  "entity": "@example_channel",
+  "enabled": true,
+  "trust_tier": "broker_research",
+  "entity_hints": ["GLOBAL_MACRO"],
+  "tags": ["telegram", "macro", "broker_research"]
+}
+```
+
+For ticker-specific analysis, Telegram search defaults to the ticker root. Use a channel-level `query` when a market-wide channel needs a fixed search term.
 
 ## Manual Input
 
@@ -100,6 +169,8 @@ For subscriber-only articles, store your own short summary and URL rather than f
 
 - Keep raw source evidence separate from derived `news.analysis`.
 - Treat social sources as `social_chatter`; they can affect risk awareness but should not dominate sizing.
+- Treat Telegram as a messaging source. Separate official channels, broker research, analyst commentary, and unverified chatter through `trust_tier`.
+- Source-driven discovery defaults to `--min-sources 2 --min-trusted-sources 1`. Treat `single_source`, `social_only`, `no_trusted_source`, and `instrument_unverified` quality flags as gating items, not conclusions.
 - Treat SEC/company/Fed RSS as `primary_official`.
 - Treat missing API keys or source failures as coverage limits, not bearish facts.
 - Prefer registry updates for official RSS feeds. Add code only when a source needs a genuinely different protocol.
