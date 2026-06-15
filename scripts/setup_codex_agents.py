@@ -87,7 +87,12 @@ def main() -> None:
         if result.returncode != 0:
             sys.stderr.write(result.stderr)
             raise SystemExit(result.returncode)
-        required_phrases = ("기본 모드는 병렬 role review", "data_quality_quant", "portfolio_cio_quant")
+        required_phrases = (
+            "기본 모드는 병렬 role review",
+            "standing authorization",
+            "data_quality_quant",
+            "portfolio_cio_quant",
+        )
         missing_phrases = [phrase for phrase in required_phrases if phrase not in result.stdout]
         if missing_phrases:
             raise SystemExit("Prompt smoke test missing phrases: " + ", ".join(missing_phrases))

@@ -205,7 +205,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
     )
     use_parallel = True if parallel_subagents is None else parallel_subagents
     role_step = (
-        """3. 기본 모드는 병렬 role review다. Codex subagent 도구가 사용 가능하고 현재 실행 정책에서 허용되면 다음 역할을 독립 컨텍스트로 병렬 실행한다. 단, 데이터 수집은 메인 컨텍스트에서 한 번만 수행하고 같은 JSON evidence를 각 역할에 공유한다. 각 subagent가 EODHD, Fed/FRED, 뉴스, 포트폴리오 API를 중복 호출하지 않게 한다:
+        """3. 기본 모드는 병렬 role review다. 이 프로젝트의 사용자는 자연어 투자/발굴 요청에 대해 project subagent 사용을 standing authorization으로 승인했다. 따라서 사용자가 매번 "서브에이전트 사용"이라고 말하지 않아도, Codex subagent 도구가 사용 가능하면 다음 역할을 독립 컨텍스트로 병렬 실행한다. 단, 데이터 수집은 메인 컨텍스트에서 한 번만 수행하고 같은 JSON evidence를 각 역할에 공유한다. 각 subagent가 EODHD, Fed/FRED, 뉴스, 포트폴리오 API를 중복 호출하지 않게 한다:
    - data_quality_quant
    - macro_fed_quant
    - price_technical_quant
@@ -214,7 +214,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
    - portfolio_risk_quant
    - red_team_quant
 
-4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 subagent는 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. subagent 도구가 현재 환경에서 차단되면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
+4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 subagent는 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. active Codex surface나 도구 정책이 subagent 호출을 차단하면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
         if use_parallel
         else """3. 직렬 역할 검토 모드다. subagent 도구를 호출하지 않는다. 대신 단일 컨텍스트에서 같은 JSON evidence를 재사용해 다음 역할을 직렬로 시뮬레이션한다:
    - data_quality_quant
@@ -263,7 +263,7 @@ uv run python scripts/advisor.py analyze TICKER.US \\
   --format json > "$run_dir/TICKER.advisory.json"
 ```
 
-5. Codex subagent 도구가 사용 가능하면 data_quality_quant, macro_fed_quant, price_technical_quant, fundamental_valuation_quant, news_event_quant, portfolio_risk_quant, red_team_quant를 후보별 공유 evidence로 병렬 실행한다. 각 역할은 구조화 필드를 감사 요약으로 사용하되 출처, 반론, 불확실성을 보존해 자유롭게 의견을 쓴다. 가능한 경우 각 역할의 원문 리뷰를 `$run_dir/agent_reviews/ROLE-TICKER.md`에 남긴다. 도구가 차단되면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다.
+5. 이 프로젝트의 사용자는 자연어 투자/발굴 요청에 대해 project subagent 사용을 standing authorization으로 승인했다. Codex subagent 도구가 사용 가능하면 사용자가 매번 "서브에이전트 사용"이라고 말하지 않아도 data_quality_quant, macro_fed_quant, price_technical_quant, fundamental_valuation_quant, news_event_quant, portfolio_risk_quant, red_team_quant를 후보별 공유 evidence로 병렬 실행한다. 각 역할은 구조화 필드를 감사 요약으로 사용하되 출처, 반론, 불확실성을 보존해 자유롭게 의견을 쓴다. 가능한 경우 각 역할의 원문 리뷰를 `$run_dir/agent_reviews/ROLE-TICKER.md`에 남긴다. active Codex surface나 도구 정책이 차단하면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다.
 
 6. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 후보별 rating/action/max position/entry/invalidation/confidence를 종합한다. 추천하지 않는 후보도 왜 제외했는지 기록한다. 최종 출력에는 출처 표기, 실패한 소스의 영향, 반대 근거, 데이터 공백, `requires_human_approval=true`를 포함한다."""
     return f"""사용자 요청: {request}

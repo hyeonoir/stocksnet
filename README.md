@@ -145,13 +145,15 @@ uv run python scripts/advisor.py analyze AAPL.US --dossier-json dossier.json --p
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시"
 ```
 
+이 프로젝트의 자연어 투자/발굴 요청은 전문 subagent 사용에 대한 standing authorization으로 취급합니다. 따라서 사용자가 매번 "서브에이전트 사용"이라고 말하지 않아도 기본 프롬프트는 병렬 역할 리뷰를 지시합니다.
+
 회사명만 입력해도 프롬프트 생성기가 명시 티커, 로컬 힌트, 공개 Yahoo Finance 심볼 검색 순서로 티커를 해소합니다. 해소 과정을 확인하려면:
 
 ```bash
 uv run python scripts/agent_prompt.py "Palantir 투자 의견 제시" --print-resolution
 ```
 
-기본 프롬프트는 `scripts/advisor.py`로 데이터를 한 번 수집한 뒤 `.codex/agents/` 역할군이 같은 evidence를 병렬로 해석하도록 구성됩니다. subagent 도구를 쓸 수 없는 환경에서만 직렬 역할 검토로 fallback하세요:
+기본 프롬프트는 `scripts/advisor.py`로 데이터를 한 번 수집한 뒤 `.codex/agents/` 역할군이 같은 evidence를 병렬로 해석하도록 구성됩니다. `scripts/agent_prompt.py`는 subagent 호출 정책을 담은 coordination prompt를 생성하며, 실제 subagent 스폰은 활성 Codex surface가 제공하는 도구에서 수행됩니다. subagent 도구를 쓸 수 없는 환경에서만 직렬 역할 검토로 fallback하세요:
 
 ```bash
 uv run python scripts/agent_prompt.py "인텔 투자 의견 제시" --serial-roles

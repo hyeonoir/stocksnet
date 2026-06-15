@@ -85,6 +85,8 @@ The final object is a `PortfolioDecision` with:
 
 Project-scoped custom agents live under [.codex/agents](/Users/hyeon/projects/stocksnet/.codex/agents).
 
+The operator has given standing authorization for this workflow to use project specialist subagents. Ordinary natural-language advisory and discovery requests in this repository should therefore fan out to the role agents by default after evidence collection, even when the user does not repeat "use subagents" in each request. A user request for serial review or a Codex surface/tool block still overrides this default.
+
 When handing a natural-language request to another agent context, generate a ready-to-use prompt. The default prompt is parallel subagent debate:
 
 ```bash
@@ -108,7 +110,7 @@ uv run python scripts/agent_prompt.py "인텔 투자 의견 제시" --serial-rol
 Use a prompt like:
 
 ```text
-Use Codex subagents for this advisory review by default after the main context collects data once. Spawn:
+The user has standing-authorized project subagent review for this repository. Use Codex subagents for this advisory review by default after the main context collects data once. Spawn:
 - data_quality_quant
 - macro_fed_quant
 - price_technical_quant

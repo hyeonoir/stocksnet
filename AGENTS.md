@@ -26,6 +26,8 @@ Keep this file short. Put detailed operating rules in:
 
 If the user asks for an investment view, stock opinion, buy/sell/hold view, portfolio action, risk review, or agent debate for a listed company, use this project first.
 
+Standing subagent authorization: the human operator has explicitly approved project specialist subagents for this workflow. Treat natural-language advisory and discovery requests in this repository as authorization to spawn the project role agents by default, unless the user asks for a serial or single-agent review. Host/tool policy still has final authority if a Codex surface blocks subagent calls.
+
 Examples:
 
 - `인텔에 대한 투자 의견 제시해주세요`
@@ -53,7 +55,7 @@ Required flow:
      --format json
    ```
 
-3. Use parallel role review by default when Codex subagents are available and host policy permits them. Share the same JSON evidence with all specialists. Do not let each subagent refetch EODHD, Fed/FRED, news, or portfolio data.
+3. Use parallel role review by default when Codex subagents are available. Share the same JSON evidence with all specialists. Do not let each subagent refetch EODHD, Fed/FRED, news, or portfolio data.
 
 4. If subagents are unavailable or blocked, simulate the same roles serially and state that limitation.
 
@@ -68,6 +70,8 @@ uv run python scripts/agent_prompt.py "인텔에 대한 투자 의견 제시해�
 ## Natural-Language Discovery Requests
 
 If the user asks to find promising stocks, discover candidates from news, identify market-moving names, build a review queue, or screen source-driven opportunities, run the local discovery workflow before answering.
+
+Standing subagent authorization applies to discovery follow-up analysis too: after candidates pass discovery gates, use project specialist subagents for advisory review by default unless blocked by the active Codex surface.
 
 Default strict review queue:
 
