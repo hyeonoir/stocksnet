@@ -4,6 +4,8 @@ This project is designed to be used by agents, maintained by agents, and reviewe
 
 The human operator usually asks in natural language and does not directly run project scripts. The main agent owns intent, scope, local execution, safety, and final synthesis. Subagents own bounded read-heavy analysis. Scripts and tests enforce repeatable behavior.
 
+The operator has given standing authorization for project specialist subagents in advisory and discovery workflows. Inside this repository, a natural-language investment or discovery request should be treated as an explicit request to use the project role agents by default, unless the user asks for serial or single-agent review. If the active Codex surface still blocks subagent calls, degrade to serial role simulation and disclose that limitation.
+
 ## Surfaces
 
 - Natural-language chat: primary user interface for advisory, discovery, and maintenance requests.
@@ -24,8 +26,8 @@ Use this route for natural-language stock questions.
 
 1. Resolve the ticker with `scripts/agent_prompt.py --print-resolution`.
 2. Run `scripts/advisor.py analyze` once to collect structured evidence.
-3. Run parallel subagent role review when available.
-4. Use serial role simulation only when subagents are unavailable or blocked.
+3. Run parallel subagent role review when available; the standing project authorization covers ordinary natural-language advisory requests.
+4. Use serial role simulation only when subagents are unavailable, blocked, or the user asks for it.
 5. Produce an advisory-only final answer with human approval required.
 
 Do not answer from model memory first. Do not start with broad web search. Do not let subagents independently refetch the same APIs.

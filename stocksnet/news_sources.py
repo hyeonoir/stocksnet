@@ -105,6 +105,7 @@ SOURCE_WEIGHTS = {
 }
 EQUITY_QUOTE_TYPES = {"EQUITY"}
 ETF_QUOTE_TYPES = {"ETF", "MUTUALFUND"}
+GDELT_MIN_INTERVAL_SECONDS = float(os.environ.get("STOCKSNET_GDELT_MIN_INTERVAL_SECONDS", "2.5"))
 THEME_RULES = {
     "ai": {
         "request_terms": ("ai", "artificial intelligence", "인공지능", "에이아이"),
@@ -473,6 +474,59 @@ def fetch_text(url: str, params: dict[str, Any] | None = None, timeout: float = 
     return response.text
 
 
+@contextlib.contextmanager
+def file_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+", encoding="utf-8") as handle:
+        try:
+            import fcntl
+        except ImportError:
+            yield
+            return
+
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def gdelt_fetch_json(params: dict[str, Any], timeout: float = 30.0, attempts: int = 3) -> Any:
+    lock_path = ROOT_DIR / ".cache" / "gdelt.lock"
+    stamp_path = ROOT_DIR / ".cache" / "gdelt.last_request"
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        with file_lock(lock_path):
+            last_request = 0.0
+            with contextlib.suppress(ValueError, OSError):
+                last_request = float(stamp_path.read_text(encoding="utf-8").strip() or "0")
+            now = time.monotonic()
+            if last_request > now:
+                last_request = 0.0
+            wait = max(0.0, GDELT_MIN_INTERVAL_SECONDS - (now - last_request))
+            if wait:
+                time.sleep(wait)
+            try:
+                payload = fetch_json("https://api.gdeltproject.org/api/v2/doc/doc", params, timeout=timeout)
+                stamp_path.write_text(str(time.monotonic()), encoding="utf-8")
+                return payload
+            except requests.HTTPError as exc:
+                stamp_path.write_text(str(time.monotonic()), encoding="utf-8")
+                last_exc = exc
+                response = getattr(exc, "response", None)
+                if response is None or response.status_code != 429 or attempt == attempts - 1:
+                    raise
+                retry_after = response.headers.get("Retry-After")
+                retry_wait = 0.0
+                with contextlib.suppress(TypeError, ValueError):
+                    retry_wait = float(retry_after)
+                time.sleep(max(GDELT_MIN_INTERVAL_SECONDS * (attempt + 1), retry_wait))
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("GDELT request failed without an exception")
+
+
 def fetch_eodhd(ticker: str, from_date: str, to_date: str, limit: int) -> dict[str, Any]:
     token = os.environ.get("EODHD_API_KEY") or os.environ.get("EODHD_API_TOKEN")
     if not token:
@@ -809,7 +863,7 @@ def fetch_gdelt(ticker: str, from_date: str, to_date: str, limit: int, global_qu
         "startdatetime": datetime.fromisoformat(from_date).strftime("%Y%m%d000000"),
         "enddatetime": datetime.fromisoformat(to_date).strftime("%Y%m%d235959"),
     }
-    payload = fetch_json("https://api.gdeltproject.org/api/v2/doc/doc", params, timeout=30)
+    payload = gdelt_fetch_json(params, timeout=30)
     rows = payload.get("articles", []) if isinstance(payload, dict) else []
     articles = [
         article(
@@ -845,7 +899,7 @@ def fetch_gdelt_discovery(registry: dict[str, Any], from_date: str, to_date: str
             "enddatetime": datetime.fromisoformat(to_date).strftime("%Y%m%d235959"),
         }
         try:
-            payload = fetch_json("https://api.gdeltproject.org/api/v2/doc/doc", params, timeout=30)
+            payload = gdelt_fetch_json(params, timeout=30)
             rows = payload.get("articles", []) if isinstance(payload, dict) else []
             status["queries"][query] = {"ok": True, "count": len(rows)}
         except (requests.RequestException, ValueError) as exc:
@@ -1057,54 +1111,56 @@ async def _fetch_telegram_async(
     if not selected:
         return {"articles": [], "status": {"ok": False, "reason": "no telegram channels selected"}}
 
-    Path(telegram_session_path()).parent.mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(telegram_session_path(), api_id, api_hash)
-    await client.connect()
-    try:
-        if not await client.is_user_authorized():
-            return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
-        articles = []
-        status: dict[str, Any] = {"ok": True, "channels": {}}
-        for channel in selected:
-            entity = str(channel["entity"])
-            search_query = channel.get("query") or ticker_root(ticker)
-            if include_global and "GLOBAL_MACRO" in {str(item).upper() for item in channel.get("entity_hints", [])}:
-                search_query = channel.get("query")
-            try:
-                rows = []
-                async for message in client.iter_messages(entity, limit=limit, search=search_query):
-                    if not within_date_range(message.date, from_date, to_date):
-                        continue
-                    text = message.message or ""
-                    if not text:
-                        continue
-                    rows.append(message)
-                    articles.append(article(
-                        ticker=ticker,
-                        title=f"{channel.get('publisher') or entity}: {clean_text(text, 120)}",
-                        content=text,
-                        link=telegram_message_link(entity, message.id),
-                        published_at=message.date,
-                        source=channel.get("source_id") or f"telegram_{entity.strip('@')}",
-                        publisher=channel.get("publisher") or entity,
-                        source_type="messaging",
-                        trust_tier=channel.get("trust_tier") or "messaging_channel",
-                        tags=channel.get("tags") if isinstance(channel.get("tags"), list) else ["telegram"],
-                    ))
-                status["channels"][channel.get("source_id") or entity] = {
-                    "ok": True,
-                    "count": len(rows),
-                    "query": search_query,
-                }
-            except Exception as exc:
-                status["channels"][channel.get("source_id") or entity] = {"ok": False, "reason": str(exc)}
-        status["count"] = len(articles)
-        status["ok"] = any(item.get("ok") for item in status["channels"].values())
-        if not status["ok"]:
-            status["reason"] = common_failure_reason(status, "channels")
-        return {"articles": articles, "status": status}
-    finally:
-        await client.disconnect()
+    session_path = Path(telegram_session_path())
+    session_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(Path(str(session_path) + ".lock")):
+        client = TelegramClient(str(session_path), api_id, api_hash)
+        await client.connect()
+        try:
+            if not await client.is_user_authorized():
+                return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
+            articles = []
+            status: dict[str, Any] = {"ok": True, "channels": {}}
+            for channel in selected:
+                entity = str(channel["entity"])
+                search_query = channel.get("query") or ticker_root(ticker)
+                if include_global and "GLOBAL_MACRO" in {str(item).upper() for item in channel.get("entity_hints", [])}:
+                    search_query = channel.get("query")
+                try:
+                    rows = []
+                    async for message in client.iter_messages(entity, limit=limit, search=search_query):
+                        if not within_date_range(message.date, from_date, to_date):
+                            continue
+                        text = message.message or ""
+                        if not text:
+                            continue
+                        rows.append(message)
+                        articles.append(article(
+                            ticker=ticker,
+                            title=f"{channel.get('publisher') or entity}: {clean_text(text, 120)}",
+                            content=text,
+                            link=telegram_message_link(entity, message.id),
+                            published_at=message.date,
+                            source=channel.get("source_id") or f"telegram_{entity.strip('@')}",
+                            publisher=channel.get("publisher") or entity,
+                            source_type="messaging",
+                            trust_tier=channel.get("trust_tier") or "messaging_channel",
+                            tags=channel.get("tags") if isinstance(channel.get("tags"), list) else ["telegram"],
+                        ))
+                    status["channels"][channel.get("source_id") or entity] = {
+                        "ok": True,
+                        "count": len(rows),
+                        "query": search_query,
+                    }
+                except Exception as exc:
+                    status["channels"][channel.get("source_id") or entity] = {"ok": False, "reason": str(exc)}
+            status["count"] = len(articles)
+            status["ok"] = any(item.get("ok") for item in status["channels"].values())
+            if not status["ok"]:
+                status["reason"] = common_failure_reason(status, "channels")
+            return {"articles": articles, "status": status}
+        finally:
+            await client.disconnect()
 
 
 async def _fetch_telegram_discovery_async(
@@ -1130,48 +1186,50 @@ async def _fetch_telegram_discovery_async(
     if not channels:
         return {"articles": [], "status": {"ok": False, "reason": "no telegram channels configured"}}
 
-    Path(telegram_session_path()).parent.mkdir(parents=True, exist_ok=True)
-    client = TelegramClient(telegram_session_path(), api_id, api_hash)
-    await client.connect()
-    try:
-        if not await client.is_user_authorized():
-            return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
-        articles = []
-        status: dict[str, Any] = {"ok": True, "channels": {}}
-        for channel in channels:
-            entity = str(channel["entity"])
-            source_id = channel.get("source_id") or f"telegram_{entity.strip('@')}"
-            try:
-                rows = []
-                async for message in client.iter_messages(entity, limit=limit):
-                    if not within_date_range(message.date, from_date, to_date):
-                        continue
-                    text = message.message or ""
-                    if not text:
-                        continue
-                    rows.append(message)
-                    articles.append(article(
-                        ticker="DISCOVERY",
-                        title=f"{channel.get('publisher') or entity}: {clean_text(text, 120)}",
-                        content=text,
-                        link=telegram_message_link(entity, message.id),
-                        published_at=message.date,
-                        source=source_id,
-                        publisher=channel.get("publisher") or entity,
-                        source_type="messaging",
-                        trust_tier=channel.get("trust_tier") or "messaging_channel",
-                        tags=channel.get("tags") if isinstance(channel.get("tags"), list) else ["telegram"],
-                    ))
-                status["channels"][source_id] = {"ok": True, "count": len(rows)}
-            except Exception as exc:
-                status["channels"][source_id] = {"ok": False, "reason": str(exc)}
-        status["count"] = len(articles)
-        status["ok"] = any(item.get("ok") for item in status["channels"].values())
-        if not status["ok"]:
-            status["reason"] = common_failure_reason(status, "channels")
-        return {"articles": articles, "status": status}
-    finally:
-        await client.disconnect()
+    session_path = Path(telegram_session_path())
+    session_path.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(Path(str(session_path) + ".lock")):
+        client = TelegramClient(str(session_path), api_id, api_hash)
+        await client.connect()
+        try:
+            if not await client.is_user_authorized():
+                return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
+            articles = []
+            status: dict[str, Any] = {"ok": True, "channels": {}}
+            for channel in channels:
+                entity = str(channel["entity"])
+                source_id = channel.get("source_id") or f"telegram_{entity.strip('@')}"
+                try:
+                    rows = []
+                    async for message in client.iter_messages(entity, limit=limit):
+                        if not within_date_range(message.date, from_date, to_date):
+                            continue
+                        text = message.message or ""
+                        if not text:
+                            continue
+                        rows.append(message)
+                        articles.append(article(
+                            ticker="DISCOVERY",
+                            title=f"{channel.get('publisher') or entity}: {clean_text(text, 120)}",
+                            content=text,
+                            link=telegram_message_link(entity, message.id),
+                            published_at=message.date,
+                            source=source_id,
+                            publisher=channel.get("publisher") or entity,
+                            source_type="messaging",
+                            trust_tier=channel.get("trust_tier") or "messaging_channel",
+                            tags=channel.get("tags") if isinstance(channel.get("tags"), list) else ["telegram"],
+                        ))
+                    status["channels"][source_id] = {"ok": True, "count": len(rows)}
+                except Exception as exc:
+                    status["channels"][source_id] = {"ok": False, "reason": str(exc)}
+            status["count"] = len(articles)
+            status["ok"] = any(item.get("ok") for item in status["channels"].values())
+            if not status["ok"]:
+                status["reason"] = common_failure_reason(status, "channels")
+            return {"articles": articles, "status": status}
+        finally:
+            await client.disconnect()
 
 
 def fetch_telegram(
@@ -1224,10 +1282,46 @@ async def _authorize_telegram_session_async(
         for path in [session, Path(str(session) + "-journal"), Path(str(session) + "-shm"), Path(str(session) + "-wal")]:
             path.unlink(missing_ok=True)
 
-    client = TelegramClient(str(session), api_id, api_hash)
-    await client.connect()
-    try:
-        if await client.is_user_authorized():
+    with file_lock(Path(str(session) + ".lock")):
+        client = TelegramClient(str(session), api_id, api_hash)
+        await client.connect()
+        try:
+            if await client.is_user_authorized():
+                me = await client.get_me()
+                is_bot = bool(getattr(me, "bot", False))
+                if is_bot:
+                    return {
+                        "ok": False,
+                        "session": str(session),
+                        "session_type": "bot",
+                        "reason": (
+                            "current Telegram session is authenticated as a bot; channel history collection requires a user session. "
+                            "Rerun `uv run python scripts/news_sources.py telegram-auth --reset-session --phone +8210...` "
+                            "or set TELEGRAM_PHONE and rerun with --reset-session."
+                        ),
+                        "channel_history_supported": False,
+                    }
+                return {
+                    "ok": True,
+                    "session": str(session),
+                    "session_type": "user",
+                    "user_id": getattr(me, "id", None),
+                    "username": getattr(me, "username", None),
+                    "channel_history_supported": True,
+                }
+
+            phone_number = phone or os.environ.get("TELEGRAM_PHONE")
+            if not phone_number and sys.stdin.isatty():
+                phone_number = input("Telegram phone number, international format (e.g. +8210...): ").strip()
+            if not phone_number:
+                return {
+                    "ok": False,
+                    "reason": "missing TELEGRAM_PHONE or --phone for user auth. Channel history collection requires a user session.",
+                }
+            await client.start(
+                phone=phone_number,
+                password=lambda: getpass.getpass("Telegram two-step password, if enabled: "),
+            )
             me = await client.get_me()
             is_bot = bool(getattr(me, "bot", False))
             if is_bot:
@@ -1236,9 +1330,8 @@ async def _authorize_telegram_session_async(
                     "session": str(session),
                     "session_type": "bot",
                     "reason": (
-                        "current Telegram session is authenticated as a bot; channel history collection requires a user session. "
-                        "Rerun `uv run python scripts/news_sources.py telegram-auth --reset-session --phone +8210...` "
-                        "or set TELEGRAM_PHONE and rerun with --reset-session."
+                        "Telegram authenticated as a bot, but this workflow requires a user session. "
+                        "Rerun with --reset-session --phone +8210..."
                     ),
                     "channel_history_supported": False,
                 }
@@ -1250,52 +1343,18 @@ async def _authorize_telegram_session_async(
                 "username": getattr(me, "username", None),
                 "channel_history_supported": True,
             }
-
-        phone_number = phone or os.environ.get("TELEGRAM_PHONE")
-        if not phone_number and sys.stdin.isatty():
-            phone_number = input("Telegram phone number, international format (e.g. +8210...): ").strip()
-        if not phone_number:
-            return {
-                "ok": False,
-                "reason": "missing TELEGRAM_PHONE or --phone for user auth. Channel history collection requires a user session.",
-            }
-        await client.start(
-            phone=phone_number,
-            password=lambda: getpass.getpass("Telegram two-step password, if enabled: "),
-        )
-        me = await client.get_me()
-        is_bot = bool(getattr(me, "bot", False))
-        if is_bot:
+        except ValueError as exc:
             return {
                 "ok": False,
                 "session": str(session),
-                "session_type": "bot",
                 "reason": (
-                    "Telegram authenticated as a bot, but this workflow requires a user session. "
-                    "Rerun with --reset-session --phone +8210..."
+                    f"telegram authorization failed: {exc}. "
+                    "For channel history, authenticate with a phone-number user session. "
+                    "Use `uv run python scripts/news_sources.py telegram-auth --reset-session --phone +8210...`."
                 ),
-                "channel_history_supported": False,
             }
-        return {
-            "ok": True,
-            "session": str(session),
-            "session_type": "user",
-            "user_id": getattr(me, "id", None),
-            "username": getattr(me, "username", None),
-            "channel_history_supported": True,
-        }
-    except ValueError as exc:
-        return {
-            "ok": False,
-            "session": str(session),
-            "reason": (
-                f"telegram authorization failed: {exc}. "
-                "For channel history, authenticate with a phone-number user session. "
-                "Use `uv run python scripts/news_sources.py telegram-auth --reset-session --phone +8210...`."
-            ),
-        }
-    finally:
-        await client.disconnect()
+        finally:
+            await client.disconnect()
 
 
 def authorize_telegram_session(

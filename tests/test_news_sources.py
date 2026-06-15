@@ -1,6 +1,12 @@
+import contextlib
 import json
+import sys
 import threading
+import types
 
+import requests
+
+import stocksnet.news_sources as news_sources
 from stocksnet.news_sources import (
     DEFAULT_SOURCES,
     build_discovery_bundle,
@@ -10,6 +16,7 @@ from stocksnet.news_sources import (
     extract_symbols_from_text,
     fetch_reddit,
     fetch_telegram,
+    gdelt_fetch_json,
     load_manual_articles,
     merge_news_bundle,
     parse_rss_feed,
@@ -170,6 +177,65 @@ def test_fetch_telegram_reports_missing_credentials(monkeypatch):
     assert result["articles"] == []
     assert result["status"]["ok"] is False
     assert "TELEGRAM_API_ID" in result["status"]["reason"]
+
+
+def test_fetch_telegram_uses_session_file_lock(monkeypatch, tmp_path):
+    lock_paths = []
+
+    @contextlib.contextmanager
+    def fake_lock(path):
+        lock_paths.append(path)
+        yield
+
+    class FakeTelegramClient:
+        def __init__(self, session, api_id, api_hash):
+            self.session = session
+            self.api_id = api_id
+            self.api_hash = api_hash
+
+        async def connect(self):
+            return None
+
+        async def is_user_authorized(self):
+            return False
+
+        async def disconnect(self):
+            return None
+
+    registry = tmp_path / "telegram_channels.json"
+    registry.write_text(json.dumps({"channels": [{"entity": "@test", "enabled": True}]}), encoding="utf-8")
+    session = tmp_path / "telegram.session"
+    monkeypatch.setenv("TELEGRAM_API_ID", "123")
+    monkeypatch.setenv("TELEGRAM_API_HASH", "hash")
+    monkeypatch.setenv("TELEGRAM_SESSION", str(session))
+    monkeypatch.setattr(news_sources, "file_lock", fake_lock)
+    monkeypatch.setitem(sys.modules, "telethon", types.SimpleNamespace(TelegramClient=FakeTelegramClient))
+
+    result = fetch_telegram("NVDA.US", "2026-06-01", "2026-06-14", 5, registry_path=registry)
+
+    assert result["status"]["ok"] is False
+    assert str(lock_paths[0]).endswith("telegram.session.lock")
+
+
+def test_gdelt_fetch_json_retries_429(monkeypatch, tmp_path):
+    calls = []
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "0"
+
+    def fake_fetch_json(url, params, timeout):
+        calls.append((url, params, timeout))
+        if len(calls) == 1:
+            raise requests.HTTPError("rate limited", response=response)
+        return {"articles": [{"title": "ok"}]}
+
+    monkeypatch.setattr(news_sources, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(news_sources, "GDELT_MIN_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(news_sources, "fetch_json", fake_fetch_json)
+    monkeypatch.setattr(news_sources.time, "sleep", lambda seconds: None)
+
+    assert gdelt_fetch_json({"query": "NVDA"}, attempts=2) == {"articles": [{"title": "ok"}]}
+    assert len(calls) == 2
 
 
 def test_fetch_reddit_marks_subreddit_ok_when_rss_fallback_succeeds(monkeypatch):

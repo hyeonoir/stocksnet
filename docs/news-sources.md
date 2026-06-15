@@ -115,6 +115,8 @@ uv run python scripts/news_sources.py telegram-auth --reset-session --phone "+82
 
 You can also set `TELEGRAM_PHONE=+8210...` in `.env` and run `telegram-auth --reset-session`.
 
+Telegram uses a local Telethon SQLite session. The project serializes access to the configured session with a sibling `.lock` file, so concurrent advisory commands should no longer corrupt or lock the same session database. If `database is locked` still appears, stop other running advisory/news commands and rerun `telegram-auth --reset-session` after they exit.
+
 Add public channels or channels your account may read to `config/telegram_channels.json`:
 
 ```json
@@ -130,6 +132,18 @@ Add public channels or channels your account may read to `config/telegram_channe
 ```
 
 For ticker-specific analysis, Telegram search defaults to the ticker root. Use a channel-level `query` when a market-wide channel needs a fixed search term.
+
+## GDELT Rate Limits
+
+GDELT is a public API and can return `429 Too Many Requests` when several advisory or discovery runs query it at once. The project serializes GDELT calls through `.cache/gdelt.lock`, records the last request timestamp, and retries `429` responses after `Retry-After` or the local minimum interval.
+
+Tune the minimum interval when needed:
+
+```dotenv
+STOCKSNET_GDELT_MIN_INTERVAL_SECONDS=2.5
+```
+
+Use a larger value when running many analyses in parallel. GDELT failures remain data-quality limits and must not be interpreted as evidence that no relevant news exists.
 
 ## Manual Input
 
