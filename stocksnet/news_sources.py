@@ -53,6 +53,7 @@ DISCOVERY_STOPWORDS = {
     "FOMC",
     "GDP",
     "GPU",
+    "HBM",
     "IPO",
     "LLC",
     "LSE",
@@ -80,8 +81,8 @@ DISCOVERY_TRUSTED_TIERS = {
     "analyst",
     "market_data_vendor",
     "media",
-    "open_aggregator",
 }
+TELEGRAM_SOURCE_REVIEW_MAX_AGE_DAYS = 365
 TRUST_TIER_WEIGHTS = {
     "primary_official": 1.35,
     "broker_research": 1.2,
@@ -169,6 +170,7 @@ THEME_RULES = {
     },
 }
 SOURCE_FETCH_WORKERS = len(DEFAULT_SOURCES)
+TELEGRAM_FETCH_TIMEOUT_SECONDS = float(os.environ.get("STOCKSNET_TELEGRAM_FETCH_TIMEOUT_SECONDS", "45"))
 
 
 def ticker_root(ticker: str) -> str:
@@ -286,6 +288,16 @@ def common_failure_reason(status: dict[str, Any], child_key: str) -> str | None:
     return f"{len(reasons)} {child_key} failed; inspect nested status for details"
 
 
+def redact_error_text(value: Any) -> str:
+    text = clean_text(value)
+    text = re.sub(
+        r"(?i)(api[_-]?token|access[_-]?token|api[_-]?key|client[_-]?secret|token|secret)=([^&\s]+)",
+        r"\1=<redacted>",
+        text,
+    )
+    return re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+", "Bearer <redacted>", text)
+
+
 def default_from(days: int) -> str:
     return (date.today() - timedelta(days=days)).isoformat()
 
@@ -312,10 +324,11 @@ def normalize_telegram_channel(raw: Any) -> dict[str, Any] | None:
             "source_id": source_id,
             "publisher": entity,
             "entity": entity,
-            "enabled": True,
+            "enabled": False,
             "trust_tier": "messaging_channel",
             "entity_hints": [],
-            "tags": ["telegram"],
+            "tags": ["telegram", "unverified"],
+            "verified_owner": False,
         }
     if isinstance(raw, dict) and raw.get("entity"):
         return raw
@@ -329,6 +342,21 @@ def telegram_channels_from_registry(registry: dict[str, Any]) -> list[dict[str, 
         if channel:
             channels.append(channel)
     return channels
+
+
+def telegram_channel_verified(channel: dict[str, Any]) -> bool:
+    reviewed_at = channel.get("reviewed_at")
+    reviewed_dt = parse_dt(reviewed_at)
+    now = datetime.now(UTC)
+    independence_group = clean_text(channel.get("independence_group")).lower()
+    return (
+        channel.get("enabled") is True
+        and channel.get("verified_owner") is True
+        and reviewed_dt is not None
+        and reviewed_dt <= now
+        and now - reviewed_dt <= timedelta(days=TELEGRAM_SOURCE_REVIEW_MAX_AGE_DAYS)
+        and independence_group not in {"", "unverified", "unknown"}
+    )
 
 
 def strip_html(value: Any) -> str:
@@ -356,7 +384,7 @@ def to_iso_date(value: Any) -> str | None:
 def within_date_range(value: Any, from_date: str | None, to_date: str | None) -> bool:
     parsed = parse_dt(value)
     if parsed is None:
-        return True
+        return False
     if from_date and parsed.date() < datetime.fromisoformat(from_date).date():
         return False
     if to_date and parsed.date() > datetime.fromisoformat(to_date).date():
@@ -367,9 +395,11 @@ def within_date_range(value: Any, from_date: str | None, to_date: str | None) ->
 def decay_weight(value: Any, as_of: str, half_life_days: float) -> float:
     parsed = parse_dt(value)
     if parsed is None:
-        return 0.65
-    anchor = datetime.fromisoformat(as_of).replace(tzinfo=UTC)
-    age_days = max(0.0, (anchor - parsed.astimezone(UTC)).total_seconds() / 86400)
+        return 0.0
+    anchor = datetime.fromisoformat(as_of).replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=UTC)
+    if parsed.astimezone(UTC) > anchor:
+        return 0.0
+    age_days = (anchor - parsed.astimezone(UTC)).total_seconds() / 86400
     return 0.5 ** (age_days / max(0.1, half_life_days))
 
 
@@ -417,9 +447,7 @@ def symbols_from_article_payload(payload: dict[str, Any]) -> list[str]:
         ticker = normalize_discovered_symbol(value)
         if ticker and ticker not in symbols:
             symbols.append(ticker)
-    source = clean_text(payload.get("source") or "")
-    source_type = clean_text(payload.get("source_type") or "")
-    include_plain_uppercase = source_type in {"social", "messaging"} or source.startswith(("stocktwits", "reddit", "telegram"))
+    include_plain_uppercase = bool(payload.get("allow_plain_symbol_extraction"))
     text_symbols = extract_symbols_from_text(
         " ".join(str(payload.get(key) or "") for key in ("title", "content", "summary")),
         include_plain_uppercase=include_plain_uppercase,
@@ -443,6 +471,10 @@ def article(
     trust_tier: str = "",
     tags: list[str] | None = None,
     sentiment: Any = None,
+    symbols: list[str] | None = None,
+    symbol_provenance: str = "",
+    provenance_verified: bool = False,
+    provenance_claimed: bool = False,
 ) -> dict[str, Any]:
     polarity = number(sentiment)
     payload: dict[str, Any] = {
@@ -450,12 +482,16 @@ def article(
         "title": clean_text(title),
         "content": strip_html(content),
         "link": clean_text(link),
-        "symbols": [ticker],
+        "symbols": symbols or [],
+        "query_ticker": ticker,
+        "symbol_provenance": symbol_provenance,
         "tags": tags or [],
         "source": source,
         "publisher": publisher or source,
         "source_type": source_type,
         "trust_tier": trust_tier,
+        "provenance_verified": provenance_verified,
+        "provenance_claimed": provenance_claimed,
     }
     if polarity is not None:
         payload["sentiment"] = {"polarity": max(-1.0, min(1.0, polarity))}
@@ -475,7 +511,7 @@ def fetch_text(url: str, params: dict[str, Any] | None = None, timeout: float = 
 
 
 @contextlib.contextmanager
-def file_lock(path: Path):
+def file_lock(path: Path, timeout: float = 30.0):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+", encoding="utf-8") as handle:
         try:
@@ -484,8 +520,16 @@ def file_lock(path: Path):
             yield
             return
 
+        deadline = time.monotonic() + timeout
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"timed out waiting for source lock: {path.name}")
+                    time.sleep(0.1)
             yield
         finally:
             with contextlib.suppress(OSError):
@@ -538,7 +582,16 @@ def fetch_eodhd(ticker: str, from_date: str, to_date: str, limit: int) -> dict[s
     normalized = []
     for item in articles if isinstance(articles, list) else []:
         if isinstance(item, dict):
-            item = {**item, "source": item.get("source") or "eodhd", "publisher": item.get("publisher") or "EODHD", "source_type": "news_api"}
+            origin = item.get("publisher") or item.get("source")
+            item = {
+                **item,
+                "source": item.get("source") or "eodhd",
+                "publisher": origin or "EODHD (origin unavailable)",
+                "source_type": "news_api",
+                "trust_tier": "open_aggregator",
+                "symbol_provenance": "provider_related",
+                "provenance_verified": bool(origin),
+            }
             normalized.append(item)
     return {"articles": normalized, "sentiment": sentiment, "status": {"ok": True, "count": len(normalized)}}
 
@@ -557,7 +610,7 @@ def fetch_eodhd_discovery(from_date: str, to_date: str, limit: int) -> dict[str,
                 "source": row.get("source") or "eodhd",
                 "publisher": row.get("publisher") or "EODHD",
                 "source_type": "news_api",
-                "trust_tier": "market_data_vendor",
+                "trust_tier": "open_aggregator",
             })
     return {"articles": articles, "status": {"ok": True, "count": len(articles)}}
 
@@ -588,7 +641,7 @@ def fetch_yfinance(ticker: str, from_date: str, to_date: str, limit: int) -> dic
             source="yfinance",
             publisher=provider.get("displayName") or content.get("publisher") or "Yahoo Finance",
             source_type="news_api",
-            trust_tier="market_data_vendor",
+            trust_tier="open_aggregator",
             tags=["yfinance"],
         ))
     return {"articles": articles, "status": {"ok": True, "count": len(articles)}}
@@ -628,7 +681,7 @@ def fetch_yfinance_discovery(registry: dict[str, Any], from_date: str, to_date: 
                 "source": "yfinance_discovery",
                 "publisher": row.get("publisher") or "Yahoo Finance",
                 "source_type": "news_api",
-                "trust_tier": "market_data_vendor",
+                "trust_tier": "open_aggregator",
                 "tags": ["yfinance", "discovery", str(query)],
             })
     status["count"] = len(articles)
@@ -636,11 +689,18 @@ def fetch_yfinance_discovery(registry: dict[str, Any], from_date: str, to_date: 
     return {"articles": articles[:limit], "status": status}
 
 
-def fetch_stocktwits(ticker: str, limit: int) -> dict[str, Any]:
+def fetch_stocktwits(
+    ticker: str,
+    limit: int,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
     payload = fetch_json(f"https://api.stocktwits.com/api/2/streams/symbol/{ticker_root(ticker)}.json")
     messages = payload.get("messages", []) if isinstance(payload, dict) else []
     articles = []
     for msg in messages[:limit]:
+        if (from_date or to_date) and not within_date_range(msg.get("created_at"), from_date, to_date):
+            continue
         entities = msg.get("entities") if isinstance(msg.get("entities"), dict) else {}
         sentiment_obj = entities.get("sentiment") if isinstance(entities.get("sentiment"), dict) else {}
         sentiment = {"Bullish": 0.45, "Bearish": -0.45}.get(sentiment_obj.get("basic"))
@@ -657,13 +717,29 @@ def fetch_stocktwits(ticker: str, limit: int) -> dict[str, Any]:
             trust_tier="social_chatter",
             tags=["stocktwits", sentiment_obj.get("basic") or "unlabeled"],
             sentiment=sentiment,
+            symbols=[ticker],
+            symbol_provenance="query_context",
         ))
     return {"articles": articles, "status": {"ok": True, "count": len(articles)}}
 
 
-def fetch_stocktwits_discovery(limit: int) -> dict[str, Any]:
+def fetch_stocktwits_discovery(
+    limit: int,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
     articles = []
     status: dict[str, Any] = {"ok": True, "endpoints": {}}
+    snapshot_at = datetime.now(UTC).isoformat()
+    if (from_date or to_date) and not within_date_range(snapshot_at, from_date, to_date):
+        return {
+            "articles": [],
+            "status": {
+                "ok": False,
+                "state": "not_applicable",
+                "reason": "StockTwits trending is a live snapshot and falls outside the requested historical period.",
+            },
+        }
     try:
         payload = fetch_json("https://api.stocktwits.com/api/2/trending/symbols.json", timeout=12)
         symbols = payload.get("symbols", []) if isinstance(payload, dict) else []
@@ -673,7 +749,7 @@ def fetch_stocktwits_discovery(limit: int) -> dict[str, Any]:
             if not symbol:
                 continue
             articles.append({
-                "date": datetime.now(UTC).isoformat(),
+                "date": snapshot_at,
                 "title": f"StockTwits trending: {row.get('symbol')} {row.get('title') or ''}",
                 "content": json.dumps({k: row.get(k) for k in ("trending_score", "watchlist_count", "sector", "industry")}, ensure_ascii=False),
                 "link": f"https://stocktwits.com/symbol/{row.get('symbol')}",
@@ -736,7 +812,13 @@ def reddit_queries_for_source(ticker: str, source: dict[str, Any]) -> list[str]:
     return queries
 
 
-def fetch_reddit(ticker: str, registry: dict[str, Any], limit_per_sub: int) -> dict[str, Any]:
+def fetch_reddit(
+    ticker: str,
+    registry: dict[str, Any],
+    limit_per_sub: int,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
     articles = []
     status: dict[str, Any] = {"ok": True, "subreddits": {}}
     sources = reddit_sources_from_registry(registry)
@@ -780,6 +862,8 @@ def fetch_reddit(ticker: str, registry: dict[str, Any], limit_per_sub: int) -> d
                     continue
             for post in posts:
                 published = post.get("created_utc") or post.get("created")
+                if (from_date or to_date) and not within_date_range(published, from_date, to_date):
+                    continue
                 articles.append(article(
                     ticker=ticker,
                     title=post.get("title"),
@@ -791,6 +875,8 @@ def fetch_reddit(ticker: str, registry: dict[str, Any], limit_per_sub: int) -> d
                     source_type="social",
                     trust_tier=source.get("trust_tier") or "social_chatter",
                     tags=source.get("tags") if isinstance(source.get("tags"), list) else ["reddit", sub],
+                    symbols=[ticker],
+                    symbol_provenance="query_context",
                 ))
     status["count"] = len(articles)
     status["ok"] = any(item.get("ok") for item in status["subreddits"].values())
@@ -925,7 +1011,17 @@ def fetch_gdelt_discovery(registry: dict[str, Any], from_date: str, to_date: str
     return {"articles": articles[:limit], "status": status}
 
 
-def fetch_sec_submissions(ticker: str, limit: int) -> dict[str, Any]:
+def fetch_sec_submissions(
+    ticker: str,
+    limit: int,
+    from_date: str | None = None,
+    to_date: str | None = None,
+) -> dict[str, Any]:
+    if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}\.US", ticker.upper()):
+        return {
+            "articles": [],
+            "status": {"ok": False, "reason": "SEC submissions require a canonical .US ticker"},
+        }
     companies = fetch_json("https://www.sec.gov/files/company_tickers.json", timeout=30)
     root = ticker_root(ticker)
     match = None
@@ -943,32 +1039,47 @@ def fetch_sec_submissions(ticker: str, limit: int) -> dict[str, Any]:
     accessions = recent.get("accessionNumber") or []
     docs = recent.get("primaryDocument") or []
     reports = recent.get("reportDate") or []
+    acceptances = recent.get("acceptanceDateTime") or []
     articles = []
-    for idx, form in enumerate(forms[:limit]):
+    for idx, form in enumerate(forms):
         accession = accessions[idx] if idx < len(accessions) else ""
         primary_doc = docs[idx] if idx < len(docs) else ""
         accession_path = str(accession).replace("-", "")
         link = f"https://www.sec.gov/Archives/edgar/data/{int(match['cik_str'])}/{accession_path}/{primary_doc}" if accession and primary_doc else ""
         filing_date = dates[idx] if idx < len(dates) else None
         report_date = reports[idx] if idx < len(reports) else None
+        acceptance_time = acceptances[idx] if idx < len(acceptances) else None
+        if (from_date or to_date) and not within_date_range(acceptance_time or filing_date, from_date, to_date):
+            continue
         articles.append(article(
             ticker=ticker,
             title=f"SEC {form} filing: {payload.get('name') or match.get('title')}",
-            content=f"form={form}; filing_date={filing_date}; report_date={report_date}; accession={accession}",
+            content=(
+                f"form={form}; filing_date={filing_date}; acceptance_time={acceptance_time}; "
+                f"report_date={report_date}; accession={accession}"
+            ),
             link=link,
-            published_at=filing_date,
+            published_at=acceptance_time,
             source="sec_edgar",
             publisher="SEC EDGAR",
             source_type="filing",
             trust_tier="primary_official",
             tags=["sec", str(form)],
+            symbols=[ticker],
+            symbol_provenance="sec_cik",
+            provenance_verified=False,
+            provenance_claimed=True,
         ))
+        if len(articles) >= limit:
+            break
     return {"articles": articles, "status": {"ok": True, "count": len(articles), "cik": cik}}
 
 
 def parse_rss_feed(text: str, ticker: str, source: dict[str, Any]) -> list[dict[str, Any]]:
     root = ET.fromstring(text)
     articles = []
+    hints = {str(item).upper() for item in source.get("entity_hints", [])}
+    issuer_scoped = bool({ticker.upper(), ticker_root(ticker)} & hints)
     for item in root.findall(".//item"):
         encoded = ""
         dc_date = ""
@@ -988,6 +1099,10 @@ def parse_rss_feed(text: str, ticker: str, source: dict[str, Any]) -> list[dict[
             source_type="rss",
             trust_tier=source.get("trust_tier", ""),
             tags=source.get("tags") or [],
+            symbols=[ticker] if issuer_scoped else [],
+            symbol_provenance="registry_claim" if issuer_scoped else "global_macro_registry_claim",
+            provenance_verified=False,
+            provenance_claimed=True,
         ))
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     for entry in root.findall(".//atom:entry", ns):
@@ -1003,6 +1118,10 @@ def parse_rss_feed(text: str, ticker: str, source: dict[str, Any]) -> list[dict[
             source_type="rss",
             trust_tier=source.get("trust_tier", ""),
             tags=source.get("tags") or [],
+            symbols=[ticker] if issuer_scoped else [],
+            symbol_provenance="registry_claim" if issuer_scoped else "global_macro_registry_claim",
+            provenance_verified=False,
+            provenance_claimed=True,
         ))
     return articles
 
@@ -1023,6 +1142,10 @@ def fetch_registry_rss(ticker: str, registry: dict[str, Any], from_date: str, to
         except (requests.RequestException, ET.ParseError, KeyError) as exc:
             status["feeds"][source.get("source_id", source.get("url", "unknown"))] = {"ok": False, "reason": str(exc)}
     status["count"] = len(articles)
+    if not status["feeds"]:
+        status.update({"ok": False, "state": "not_applicable", "reason": "no registry RSS feed matches this ticker"})
+    else:
+        status["ok"] = any(item.get("ok") for item in status["feeds"].values())
     return {"articles": articles, "status": status}
 
 
@@ -1068,7 +1191,7 @@ def telegram_api_credentials() -> tuple[int | None, str | None]:
 
 
 def telegram_channel_selected(ticker: str, channel: dict[str, Any], include_global: bool = False) -> bool:
-    if channel.get("enabled") is False:
+    if not telegram_channel_verified(channel):
         return False
     hints = {str(item).upper() for item in channel.get("entity_hints", [])}
     if not hints:
@@ -1077,6 +1200,12 @@ def telegram_channel_selected(ticker: str, channel: dict[str, Any], include_glob
     if include_global:
         wanted.add("GLOBAL_MACRO")
     return bool(wanted.intersection(hints))
+
+
+def secure_telegram_session_files(session: Path) -> None:
+    for path in (session, Path(str(session) + "-journal"), Path(str(session) + "-shm"), Path(str(session) + "-wal")):
+        if path.exists():
+            path.chmod(0o600)
 
 
 def telegram_message_link(entity: str, message_id: int | None) -> str:
@@ -1113,10 +1242,12 @@ async def _fetch_telegram_async(
 
     session_path = Path(telegram_session_path())
     session_path.parent.mkdir(parents=True, exist_ok=True)
+    session_path.touch(mode=0o600, exist_ok=True)
+    secure_telegram_session_files(session_path)
     with file_lock(Path(str(session_path) + ".lock")):
         client = TelegramClient(str(session_path), api_id, api_hash)
-        await client.connect()
         try:
+            await client.connect()
             if not await client.is_user_authorized():
                 return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
             articles = []
@@ -1146,6 +1277,8 @@ async def _fetch_telegram_async(
                             source_type="messaging",
                             trust_tier=channel.get("trust_tier") or "messaging_channel",
                             tags=channel.get("tags") if isinstance(channel.get("tags"), list) else ["telegram"],
+                            symbols=[ticker],
+                            symbol_provenance="query_context",
                         ))
                     status["channels"][channel.get("source_id") or entity] = {
                         "ok": True,
@@ -1160,7 +1293,9 @@ async def _fetch_telegram_async(
                 status["reason"] = common_failure_reason(status, "channels")
             return {"articles": articles, "status": status}
         finally:
-            await client.disconnect()
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            secure_telegram_session_files(session_path)
 
 
 async def _fetch_telegram_discovery_async(
@@ -1181,17 +1316,20 @@ async def _fetch_telegram_discovery_async(
     channels = [
         channel
         for channel in telegram_channels_from_registry(registry)
-        if channel.get("enabled") is not False and (include_global or "GLOBAL_MACRO" not in {str(item).upper() for item in channel.get("entity_hints", [])})
+        if telegram_channel_verified(channel)
+        and (include_global or "GLOBAL_MACRO" not in {str(item).upper() for item in channel.get("entity_hints", [])})
     ]
     if not channels:
         return {"articles": [], "status": {"ok": False, "reason": "no telegram channels configured"}}
 
     session_path = Path(telegram_session_path())
     session_path.parent.mkdir(parents=True, exist_ok=True)
+    session_path.touch(mode=0o600, exist_ok=True)
+    secure_telegram_session_files(session_path)
     with file_lock(Path(str(session_path) + ".lock")):
         client = TelegramClient(str(session_path), api_id, api_hash)
-        await client.connect()
         try:
+            await client.connect()
             if not await client.is_user_authorized():
                 return {"articles": [], "status": {"ok": False, "reason": "telegram session is not authorized; run `uv run python scripts/news_sources.py telegram-auth`"}}
             articles = []
@@ -1229,7 +1367,9 @@ async def _fetch_telegram_discovery_async(
                 status["reason"] = common_failure_reason(status, "channels")
             return {"articles": articles, "status": status}
         finally:
-            await client.disconnect()
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            secure_telegram_session_files(session_path)
 
 
 def fetch_telegram(
@@ -1243,8 +1383,13 @@ def fetch_telegram(
 ) -> dict[str, Any]:
     registry = load_telegram_registry(registry_path)
     try:
-        return asyncio.run(_fetch_telegram_async(ticker, registry, from_date, to_date, limit, include_global))
-    except RuntimeError as exc:
+        return asyncio.run(
+            asyncio.wait_for(
+                _fetch_telegram_async(ticker, registry, from_date, to_date, limit, include_global),
+                timeout=TELEGRAM_FETCH_TIMEOUT_SECONDS,
+            )
+        )
+    except (TimeoutError, RuntimeError) as exc:
         return {"articles": [], "status": {"ok": False, "reason": str(exc)}}
 
 
@@ -1258,8 +1403,13 @@ def fetch_telegram_discovery(
 ) -> dict[str, Any]:
     registry = load_telegram_registry(registry_path)
     try:
-        return asyncio.run(_fetch_telegram_discovery_async(registry, from_date, to_date, limit, include_global))
-    except RuntimeError as exc:
+        return asyncio.run(
+            asyncio.wait_for(
+                _fetch_telegram_discovery_async(registry, from_date, to_date, limit, include_global),
+                timeout=TELEGRAM_FETCH_TIMEOUT_SECONDS,
+            )
+        )
+    except (TimeoutError, RuntimeError) as exc:
         return {"articles": [], "status": {"ok": False, "reason": str(exc)}}
 
 
@@ -1282,10 +1432,13 @@ async def _authorize_telegram_session_async(
         for path in [session, Path(str(session) + "-journal"), Path(str(session) + "-shm"), Path(str(session) + "-wal")]:
             path.unlink(missing_ok=True)
 
+    session.touch(mode=0o600, exist_ok=True)
+    secure_telegram_session_files(session)
+
     with file_lock(Path(str(session) + ".lock")):
         client = TelegramClient(str(session), api_id, api_hash)
-        await client.connect()
         try:
+            await client.connect()
             if await client.is_user_authorized():
                 me = await client.get_me()
                 is_bot = bool(getattr(me, "bot", False))
@@ -1354,7 +1507,9 @@ async def _authorize_telegram_session_async(
                 ),
             }
         finally:
-            await client.disconnect()
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            secure_telegram_session_files(session)
 
 
 def authorize_telegram_session(
@@ -1384,12 +1539,17 @@ def normalize_manual_article(payload: dict[str, Any], ticker: str) -> dict[str, 
         published_at=payload.get("date") or payload.get("published_at"),
         source=payload.get("source") or payload.get("publisher") or "manual",
         publisher=payload.get("publisher") or payload.get("source") or "Manual",
-        source_type=payload.get("source_type") or "manual",
-        trust_tier=payload.get("trust_tier") or "user_supplied",
+        source_type="manual",
+        trust_tier="user_supplied",
         tags=payload.get("tags") if isinstance(payload.get("tags"), list) else ["manual"],
         sentiment=sentiment,
+        symbols=symbols,
+        symbol_provenance="user_asserted",
+        provenance_verified=False,
     )
-    normalized["symbols"] = symbols
+    claimed_trust_tier = payload.get("claimed_trust_tier") or payload.get("trust_tier")
+    if claimed_trust_tier:
+        normalized["claimed_trust_tier"] = clean_text(claimed_trust_tier)
     return normalized
 
 
@@ -1445,7 +1605,7 @@ def _parallel_source_results(selected: list[str], fetch_source: Any) -> dict[str
                 "articles": [],
                 "status": {
                     "ok": False,
-                    "reason": str(exc),
+                    "reason": redact_error_text(exc),
                     "exception_type": type(exc).__name__,
                 },
             }
@@ -1477,6 +1637,7 @@ def score_discovery_candidates(
     min_trusted_sources: int = 0,
 ) -> list[dict[str, Any]]:
     buckets: dict[str, dict[str, Any]] = {}
+    seen_stories: set[tuple[str, str]] = set()
     for item in articles:
         symbols = symbols_from_article_payload(item)
         if not symbols:
@@ -1485,6 +1646,8 @@ def score_discovery_candidates(
         source_root = source.split("_", 1)[0]
         trust_tier = clean_text(item.get("trust_tier") or "")
         recency = decay_weight(item.get("date"), as_of, half_life_days)
+        if recency <= 0:
+            continue
         source_weight = SOURCE_WEIGHTS.get(source_root, SOURCE_WEIGHTS.get(source, 0.7))
         trust_weight = TRUST_TIER_WEIGHTS.get(trust_tier, 0.65)
         sentiment = item.get("sentiment")
@@ -1492,7 +1655,13 @@ def score_discovery_candidates(
             sentiment = number(sentiment.get("polarity"))
         sentiment_boost = 1.0 + max(-0.25, min(0.35, number(sentiment) or 0.0))
         contribution = source_weight * trust_weight * recency * sentiment_boost
+        normalized_title = re.sub(r"[^a-z0-9가-힣]+", " ", clean_text(item.get("title")).lower()).strip()
+        story_key = normalized_title or clean_text(item.get("link")).lower()
         for ticker in symbols:
+            if story_key and (ticker, story_key) in seen_stories:
+                continue
+            if story_key:
+                seen_stories.add((ticker, story_key))
             bucket = buckets.setdefault(
                 ticker,
                 {
@@ -1653,7 +1822,7 @@ def build_discovery_bundle(
         if source == "yfinance":
             return fetch_yfinance_discovery(registry, from_date, to_date, limit)
         if source == "stocktwits":
-            return fetch_stocktwits_discovery(limit)
+            return fetch_stocktwits_discovery(limit, from_date, to_date)
         if source == "reddit":
             return fetch_reddit_discovery(registry, from_date, to_date, max(1, min(25, limit // 3 or 1)))
         if source == "telegram":
@@ -1764,9 +1933,9 @@ def build_news_bundle(
         if source == "yfinance":
             return fetch_yfinance(ticker, from_date, to_date, limit)
         if source == "stocktwits":
-            return fetch_stocktwits(ticker, limit)
+            return fetch_stocktwits(ticker, limit, from_date, to_date)
         if source == "reddit":
-            return fetch_reddit(ticker, registry, max(1, min(10, limit // 3 or 1)))
+            return fetch_reddit(ticker, registry, max(1, min(10, limit // 3 or 1)), from_date, to_date)
         if source == "telegram":
             return fetch_telegram(
                 ticker,
@@ -1779,7 +1948,7 @@ def build_news_bundle(
         if source == "gdelt":
             return fetch_gdelt(ticker, from_date, to_date, limit, registry.get("global_news_queries", []))
         if source == "sec":
-            return fetch_sec_submissions(ticker, limit)
+            return fetch_sec_submissions(ticker, limit, from_date, to_date)
         if source == "rss":
             return fetch_registry_rss(ticker, registry, from_date, to_date, limit, include_global)
         return {"articles": [], "status": {"ok": False, "reason": f"unknown source {source!r}"}}
@@ -1798,6 +1967,7 @@ def build_news_bundle(
         source_status["manual"] = {"ok": True, "count": len(manual_articles)}
 
     analysis = analyze_news(ticker, articles, sentiment_payload, None, to_date).to_dict()
+    retrieved_at = datetime.now(UTC).isoformat()
     return {
         "metadata": {
             "ticker": ticker,
@@ -1806,6 +1976,11 @@ def build_news_bundle(
             "sources": selected,
             "manual_paths": manual_paths or [],
             "telegram_registry_path": telegram_registry_path,
+            "decision_time": f"{to_date}T23:59:59.999999+00:00",
+            "retrieved_at": retrieved_at,
+            "point_in_time_certified": False,
+            "historical_replay_supported": False,
+            "availability_policy": "publication_or_acceptance_timestamp_only",
         },
         "articles": articles,
         "sentiment": sentiment_payload,
@@ -1820,6 +1995,7 @@ def merge_news_bundle(dossier: dict[str, Any], news_bundle: dict[str, Any], tick
     extra_articles = news_bundle.get("articles") if isinstance(news_bundle.get("articles"), list) else []
     news["articles"] = [*base_articles, *extra_articles]
     news["supplemental_source_status"] = news_bundle.get("source_status") or {}
+    news["supplemental_metadata"] = news_bundle.get("metadata") or {}
     if news_bundle.get("sentiment") and not news.get("sentiment"):
         news["sentiment"] = news_bundle["sentiment"]
     analysis_date = as_of or (dossier.get("metadata") or {}).get("to") or (news_bundle.get("metadata") or {}).get("to")

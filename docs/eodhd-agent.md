@@ -65,7 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/EodHistoricalData/EODHD-openapi/mai
 uv run python scripts/eodhd.py raw-get /new-endpoint --query key=value
 ```
 
-5. Update [scripts/eodhd.py](/Users/hyeon/projects/stocksnet/scripts/eodhd.py) when the API contract changes. Keep it read-only unless the user explicitly asks for write/trading actions. Keep advisory logic separate from transport.
+5. Update [scripts/eodhd.py](../scripts/eodhd.py) when the API contract changes. Keep it read-only unless the user explicitly asks for write/trading actions. Keep advisory logic separate from transport.
 
 6. Update this guide when command names, required parameters, response shapes, rate-limit behavior, or decision-workflow coverage changes.
 
@@ -177,9 +177,11 @@ Use `--skip-macro` or reduce limits when API call budget matters.
 `stocksnet.news.analyze_news` converts raw EODHD news into a deterministic packet for agents:
 
 - `article_count_raw` and `article_count_deduped` expose duplicate pressure.
-- `event_counts`, `top_catalysts`, and `top_risks` classify earnings, guidance, analyst rating, legal/regulatory, capital return, M&A, product/supply, management/governance, and macro/geopolitical events.
-- `weighted_sentiment` scores recent relevant articles; `sentiment_trend` summarizes `/sentiments` with latest, 5-row average, slope, and count.
+- `monitoring_summary.event_counts` classifies earnings, guidance, analyst rating, legal/regulatory, capital return, M&A, product/supply, management/governance, and macro/geopolitical events. Deterministic `event_counts`, `top_catalysts`, and `top_risks` remain empty while authenticated provenance is unavailable.
+- `sentiment_trend` summarizes `/sentiments` with latest, 5-row average, slope, and count, but it and article sentiment have zero deterministic directional impact.
 - `word_weights` preserves `/news-word-weights`; if this optional endpoint fails, the error is retained and surfaced as `WORD_WEIGHTS_UNAVAILABLE`.
+- `/news-word-weights` accepts at most a 100-day inclusive range. Dossier and advisory builders automatically cap only that optional subrequest to the latest 100 days and record `news.word_weights_window`; the wider price/fundamental dossier lookback is unchanged.
+- EODHD and Yahoo news are treated as aggregator transport, not verified editorial provenance. News methodology 2.1 keeps them monitor-only, rejects query/vendor ticker tags as sole issuer evidence, filters future timestamps, and recomputes analysis from raw articles.
 - `quality_flags` must constrain confidence. `NO_NEWS_ARTICLES`, `LOW_NEWS_COVERAGE`, and `NO_SENTIMENT_TREND` are not bearish facts by themselves.
 
 The equity dossier stores both raw evidence and derived analysis:

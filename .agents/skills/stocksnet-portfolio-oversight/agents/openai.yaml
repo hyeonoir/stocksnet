@@ -1,0 +1,4 @@
+interface:
+  display_name: "Stocksnet Portfolio Oversight"
+  short_description: "Listed-securities monitoring and periodic reviews"
+  default_prompt: "Use $stocksnet-portfolio-oversight to review my listed-securities portfolio in the smallest appropriate mode without placing orders."

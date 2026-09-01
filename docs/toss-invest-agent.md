@@ -8,6 +8,8 @@ uv run python scripts/toss_invest.py --format json <command>
 
 Use JSON output for agent workflows. The CLI reads credentials from the project `.env`:
 
+Redirect private portfolio JSON to an ignored local artifact instead of exposing it in a chat or terminal transcript. HTTP error handling suppresses response bodies and ambiguous-account identifiers; only status, safe rate-limit/request headers, and an API error code may be logged.
+
 ```dotenv
 TOSS_API_KEY=...
 TOSS_SECRET_TOKEN=...
@@ -18,6 +20,12 @@ TOSS_ACCOUNT_SEQ=1
 Do not print `.env` or token cache contents. Access tokens are cached in `.cache/toss_invest_token.json` because Toss invalidates the previous access token when a new one is issued for the same client.
 
 The CLI uses a local file lock around token refresh and retries once on `invalid-token`. This matters because Toss allows only one active access token per client. Avoid launching many independent API-fetching processes in parallel; if parallelism is needed, prefer one process that batches symbols through endpoints such as `/api/v1/prices?symbols=...`.
+
+Token validation never prints the access token. `auth-check` (and the backward-compatible `auth-token` alias) returns only a safe success object. The token cache is written atomically with owner-only `0600` permissions.
+
+```bash
+uv run python scripts/toss_invest.py --format json auth-check
+```
 
 ## Source of truth and change policy
 
@@ -75,7 +83,7 @@ jq '.components.schemas.StockInfo' .cache/toss-openapi/openapi.json
 jq '.components.schemas.StockWarning' .cache/toss-openapi/openapi.json
 ```
 
-5. Update [scripts/toss_invest.py](/Users/hyeon/projects/stocksnet/scripts/toss_invest.py) only where the current OpenAPI requires it. Keep the CLI read-only unless the user explicitly asks for order support. Prefer `raw-get` for newly added read-only GET endpoints before adding a dedicated subcommand.
+5. Update [scripts/toss_invest.py](../scripts/toss_invest.py) only where the current OpenAPI requires it. Keep the CLI read-only unless the user explicitly asks for order support. Prefer `raw-get` for newly added read-only GET endpoints before adding a dedicated subcommand.
 
 6. Update this guide when command names, required parameters, response shapes, rate-limit behavior, or error handling change. Do not copy large OpenAPI fragments into this file; keep stable operational instructions and point to the official JSON for exact schemas.
 

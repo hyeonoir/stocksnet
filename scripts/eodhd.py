@@ -6,8 +6,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,16 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 ENV_PATH = ROOT_DIR / ".env"
 console = Console()
+
+
+def redact_sensitive_text(value: Any) -> str:
+    text = str(value or "")
+    text = re.sub(
+        r"(?i)((?:api[_-]?token|access[_-]?token|api[_-]?key|client[_-]?secret|token|secret)[\"']?\s*[:=]\s*[\"']?)[^\"'&,\s}]+",
+        r"\1<redacted>",
+        text,
+    )
+    return re.sub(r"(?i)bearer\s+[A-Za-z0-9._~+/-]+", "Bearer <redacted>", text)
 
 
 def load_env() -> None:
@@ -70,7 +81,7 @@ def print_http_error(response: requests.Response) -> None:
     except requests.JSONDecodeError:
         pass
     if body:
-        print(body[:5000], file=sys.stderr)
+        print(redact_sensitive_text(body)[:5000], file=sys.stderr)
 
 
 def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
@@ -81,7 +92,7 @@ def api_get(path: str, params: dict[str, Any] | None = None) -> Any:
     try:
         response = CLIENT.get(url, params=query, timeout=30)
     except requests.RequestException as exc:
-        raise SystemExit(f"Network error while calling {path}: {exc}") from exc
+        raise SystemExit(f"Network error while calling {path}: {redact_sensitive_text(exc)}") from exc
     if not response.ok:
         print_http_error(response)
         raise SystemExit(1)
@@ -99,14 +110,14 @@ def api_get_optional(path: str, params: dict[str, Any] | None = None) -> Any:
     try:
         response = CLIENT.get(url, params=query, timeout=30)
     except requests.RequestException as exc:
-        return {"error": {"path": path, "message": str(exc)}}
+        return {"error": {"path": path, "message": redact_sensitive_text(exc)}}
     if not response.ok:
         return {
             "error": {
                 "path": path,
                 "status_code": response.status_code,
                 "reason": response.reason,
-                "body_excerpt": response.text[:1000],
+                "body_excerpt": redact_sensitive_text(response.text)[:1000],
             }
         }
     try:
@@ -149,6 +160,31 @@ def symbols(values: list[str]) -> list[str]:
 
 def default_from(days: int) -> str:
     return (date.today() - timedelta(days=days)).isoformat()
+
+
+def news_word_weight_from_date(from_date: str, to_date: str) -> str:
+    """Keep the inclusive EODHD word-weight request window within 100 days."""
+    requested_from = date.fromisoformat(from_date)
+    requested_to = date.fromisoformat(to_date)
+    return max(requested_from, requested_to - timedelta(days=99)).isoformat()
+
+
+def normalize_eodhd_news_articles(payload: Any) -> list[dict[str, Any]]:
+    articles = []
+    for item in payload if isinstance(payload, list) else []:
+        if not isinstance(item, dict):
+            continue
+        origin = item.get("publisher") or item.get("source")
+        articles.append({
+            **item,
+            "source": item.get("source") or "eodhd",
+            "publisher": origin or "EODHD (origin unavailable)",
+            "source_type": item.get("source_type") or "news_api",
+            "trust_tier": item.get("trust_tier") or "open_aggregator",
+            "symbol_provenance": item.get("symbol_provenance") or "provider_related",
+            "provenance_verified": bool(origin),
+        })
+    return articles
 
 
 def parse_query(items: list[str] | None) -> dict[str, str]:
@@ -272,13 +308,16 @@ def command_news_analysis(args: argparse.Namespace) -> None:
 
     from_date = args.from_date or default_from(args.days)
     to_date = args.to_date or date.today().isoformat()
-    articles = api_get("/news", {"s": args.ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    word_weight_from = news_word_weight_from_date(from_date, to_date)
+    articles = normalize_eodhd_news_articles(
+        api_get("/news", {"s": args.ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    )
     sentiment = api_get("/sentiments", {"s": args.ticker, "from": from_date, "to": to_date})
     word_weights = api_get_optional(
         "/news-word-weights",
         {
             "s": args.ticker,
-            "filter[date_from]": from_date,
+            "filter[date_from]": word_weight_from,
             "filter[date_to]": to_date,
             "page[limit]": args.news_word_limit,
         },
@@ -352,25 +391,46 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
 
     from_date = args.from_date or default_from(args.days)
     to_date = args.to_date or date.today().isoformat()
+    word_weight_from = news_word_weight_from_date(from_date, to_date)
     ticker = args.ticker
-    news_articles = api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    collection_started_at = datetime.now(UTC).isoformat()
+    news_articles = normalize_eodhd_news_articles(
+        api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    )
     news_sentiment = api_get("/sentiments", {"s": ticker, "from": from_date, "to": to_date})
     news_word_weights = api_get_optional(
         "/news-word-weights",
         {
             "s": ticker,
-            "filter[date_from]": from_date,
+            "filter[date_from]": word_weight_from,
             "filter[date_to]": to_date,
             "page[limit]": args.news_word_limit,
         },
     )
-    news_analysis = analyze_news(ticker, news_articles, news_sentiment, news_word_weights, to_date).to_dict()
+    fundamentals = api_get(f"/v1.1/fundamentals/{ticker}" if args.v11 else f"/fundamentals/{ticker}")
+    general = fundamentals.get("General") if isinstance(fundamentals, dict) and isinstance(fundamentals.get("General"), dict) else {}
+    aliases = [general.get("Name")] if general.get("Name") else []
+    news_analysis = analyze_news(
+        ticker,
+        news_articles,
+        news_sentiment,
+        news_word_weights,
+        to_date,
+        entity_aliases=aliases,
+    ).to_dict()
+    quote = api_get(f"/real-time/{ticker}")
+    quote_retrieved_at = datetime.now(UTC).isoformat()
+    eod = api_get(f"/eod/{ticker}", {"from": from_date, "to": to_date, "period": args.period})
     payload: dict[str, Any] = {
         "metadata": {
             "ticker": ticker,
             "from": from_date,
             "to": to_date,
             "source": "EODHD",
+            "collection_started_at": collection_started_at,
+            "retrieved_at": None,
+            "point_in_time_certified": False,
+            "historical_replay_supported": False,
             "notes": [
                 "Read-only research bundle for investment advisory workflows.",
                 "Do not treat this data pull as investment advice by itself.",
@@ -378,10 +438,16 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
             ],
         },
         "price": {
-            "quote": api_get(f"/real-time/{ticker}"),
-            "eod": api_get(f"/eod/{ticker}", {"from": from_date, "to": to_date, "period": args.period}),
+            "quote": quote,
+            "quote_metadata": {
+                "retrieved_at": quote_retrieved_at,
+                "entitlement_verified": False,
+                "delay_status": "unknown",
+                "provider_observation_time_required_for_action": True,
+            },
+            "eod": eod,
         },
-        "fundamentals": api_get(f"/v1.1/fundamentals/{ticker}" if args.v11 else f"/fundamentals/{ticker}"),
+        "fundamentals": fundamentals,
         "corporate_actions": {
             "dividends": api_get(f"/div/{ticker}", {"from": from_date, "to": to_date}),
             "splits": api_get(f"/splits/{ticker}", {"from": from_date, "to": to_date}),
@@ -396,6 +462,7 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
             "articles": news_articles,
             "sentiment": news_sentiment,
             "word_weights": news_word_weights,
+            "word_weights_window": {"from": word_weight_from, "to": to_date, "max_inclusive_days": 100},
             "analysis": news_analysis,
         },
         "technical": {
@@ -416,6 +483,7 @@ def command_equity_dossier(args: argparse.Namespace) -> None:
             code: api_get(f"/commodities/historical/{code}", {"from": from_date, "to": to_date, "interval": args.commodity_interval})
             for code in commodity_codes
         }
+    payload["metadata"]["retrieved_at"] = datetime.now(UTC).isoformat()
     print_json(payload)
 
 

@@ -42,17 +42,17 @@ def read_cached_token() -> str | None:
 
 
 def print_http_error(response: requests.Response) -> None:
-    body = response.text
     try:
-        body = json.dumps(json.loads(body), ensure_ascii=False, indent=2)
-    except json.JSONDecodeError:
-        pass
+        payload = response.json()
+    except (requests.JSONDecodeError, ValueError):
+        payload = {}
     print(f"HTTP {response.status_code} {response.reason}", file=sys.stderr)
     for header in ("X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After"):
         if response.headers.get(header):
             print(f"{header}: {response.headers[header]}", file=sys.stderr)
-    if body:
-        print(body, file=sys.stderr)
+    error = payload.get("error") if isinstance(payload, dict) and isinstance(payload.get("error"), dict) else {}
+    if error.get("code"):
+        print(f"API error code: {error['code']}", file=sys.stderr)
 
 
 def issue_token(no_cache: bool = False) -> str:
@@ -88,20 +88,26 @@ def issue_token(no_cache: bool = False) -> str:
 
         token = payload.get("access_token")
         if not token:
-            raise SystemExit(f"Token response did not include access_token: {payload}")
+            raise SystemExit("Token response did not include access_token; response payload suppressed")
 
-        CACHE_PATH.write_text(
-            json.dumps(
-                {
-                    "access_token": token,
-                    "token_type": payload.get("token_type", "Bearer"),
-                    "expires_at": time.time() + int(payload.get("expires_in", 0)),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
+        cache_payload = json.dumps(
+            {
+                "access_token": token,
+                "token_type": payload.get("token_type", "Bearer"),
+                "expires_at": time.time() + int(payload.get("expires_in", 0)),
+            },
+            ensure_ascii=False,
+            indent=2,
         )
+        temporary_path = CACHE_PATH.with_suffix(".tmp")
+        descriptor = os.open(temporary_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(cache_payload)
+            temporary_path.replace(CACHE_PATH)
+            CACHE_PATH.chmod(0o600)
+        finally:
+            temporary_path.unlink(missing_ok=True)
         return str(token)
 
 
@@ -168,8 +174,7 @@ def selected_account(args: argparse.Namespace) -> str:
     if not accounts:
         raise SystemExit("No Toss Securities account was returned by /api/v1/accounts")
     raise SystemExit(
-        "Multiple accounts found. Pass --account with one of: "
-        + ", ".join(str(account.get("accountSeq")) for account in accounts)
+        f"Multiple accounts found ({len(accounts)}). Pass --account or set TOSS_ACCOUNT_SEQ; identifiers suppressed."
     )
 
 
@@ -381,6 +386,11 @@ def command_raw_get(args: argparse.Namespace) -> None:
     print_json(api_get(args.path, query, account=args.account))
 
 
+def command_auth_check(args: argparse.Namespace) -> None:
+    issue_token(no_cache=args.no_cache)
+    print_json({"ok": True, "token_cached": True})
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Read-only Toss Securities Open API CLI",
@@ -389,9 +399,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--format", choices=("pretty", "json"), default="pretty", help="Output format")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    auth = subparsers.add_parser("auth-token", help="Issue and print an OAuth2 access token")
+    auth = subparsers.add_parser(
+        "auth-token",
+        aliases=["auth-check"],
+        help="Validate OAuth2 authentication without printing the access token",
+    )
     auth.add_argument("--no-cache", action="store_true", help="Force token reissue")
-    auth.set_defaults(func=lambda args: print(issue_token(no_cache=args.no_cache)))
+    auth.set_defaults(func=command_auth_check)
 
     accounts = subparsers.add_parser("accounts", help="List accountSeq values")
     accounts.set_defaults(func=command_accounts)

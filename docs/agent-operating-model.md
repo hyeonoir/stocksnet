@@ -11,6 +11,7 @@ The operator has given standing authorization for project specialist subagents i
 - Natural-language chat: primary user interface for advisory, discovery, and maintenance requests.
 - `AGENTS.md`: short durable instructions loaded by Codex.
 - `.codex/agents/`: project-scoped specialist agent definitions.
+- `.agents/skills/stocksnet-portfolio-oversight/`: repository-scoped oversight skill, available to Codex from this project tree.
 - `scripts/agent_prompt.py`: coordination prompt generator for handoffs or fresh agent contexts.
 - `scripts/advisor.py`: deterministic evidence and decision packet builder.
 - `scripts/news_sources.py`, `scripts/fed.py`, `scripts/eodhd.py`: data-source CLIs.
@@ -46,6 +47,10 @@ Use this route for bugs, setup problems, workflow gaps, or code improvements.
 6. Update docs when the user workflow changes.
 7. Run the relevant quality gates.
 
+### Portfolio Oversight Or Cadence Request
+
+Use `$stocksnet-portfolio-oversight` to separate daily exception monitoring, monthly drift review, quarterly full specialist review, and event-driven escalation. Treat the supplied listed securities as the complete analysis sleeve; cash, external assets or liabilities, taxes, and transaction costs are outside the current small-portfolio mandate. Daily monitoring is read-only and does not imply daily trading. Do not create a schedule merely because the user asks whether one would be appropriate; create it only after the user explicitly chooses a cadence.
+
 ### Setup Or Portability Request
 
 Use this route when the user asks whether the project works on another machine.
@@ -74,17 +79,19 @@ Subagent responsibilities:
 - Review shared evidence and data gaps.
 - Return stance, confidence, evidence, risks, and missing data.
 - Preserve useful qualitative judgment. Structured fields are audit summaries, not a replacement for citing source evidence, objections, and uncertainty in prose.
-- Avoid final portfolio action unless the role is `portfolio_cio_quant`.
+- Avoid final portfolio action. `portfolio_cio_quant` may synthesize research and constraints but must preserve `NO_TRADE` and null sizing.
 
 ## Data And Safety Boundaries
 
 - Missing data is not bullish or bearish.
+- Deterministic advisory output is research-only and always carries a no-trade gate. Data quality, portfolio constraints, and red-team objections are not directional alpha.
 - Source failures and weak attribution cap confidence and claim scope, but they do not prohibit an evidence-limited opinion.
-- News sentiment is catalyst context, not a price forecast.
+- News sentiment is monitor-only catalyst context, not a price forecast.
+- All deterministic news is zero-direction pending authenticated provenance. Social and messaging items remain higher-risk attention/manipulation sensors; even official-labelled raw items cannot alter position impact.
 - Technicals are timing and risk overlays, not standalone alpha.
 - Fundamentals must not be used for historical claims unless filing availability is known.
 - Portfolio risk can override single-name conviction.
-- Red-team objections reduce confidence and can force `Hold`, `avoid`, or no-trade.
+- Red-team objections reduce confidence and can force an unusable-research label; the trade gate remains no-trade in all cases.
 - Orders remain outside this project.
 
 ## Output Standard
@@ -92,9 +99,9 @@ Subagent responsibilities:
 Investment outputs should include:
 
 - Ticker and ticker-resolution confidence.
-- Rating and action.
-- Maximum position or position delta when evidence supports it.
-- Entry plan and invalidation.
+- Research rating, `action=no_trade`, and `trade_gate=NO_TRADE`.
+- Null maximum position and position delta until a typed policy/feasibility validator exists.
+- Review plan and invalidation conditions, not an executable entry plan.
 - Evidence by role.
 - Opposing evidence.
 - Data-quality limits.

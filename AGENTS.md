@@ -17,8 +17,11 @@ Keep this file short. Put detailed operating rules in:
 - Do not print `.env`, API keys, access tokens, account secrets, or full private account payloads.
 - Treat missing APIs, missing keys, rate limits, delayed data, and sparse news as data-quality limits.
 - Final investment outputs must require human approval.
+- Treat the supplied listed securities as the complete current analysis sleeve. Cash, external assets or liabilities, taxes, and transaction costs are outside the present small-portfolio mandate unless the human explicitly expands it. Require common-currency holdings plus user-approved targets, bands, or limits before discussing exact percentage-point changes.
 - Prefer deterministic local project tooling before model memory or broad web search.
 - Use external web verification only after local evidence is collected, and separate external verification from project evidence.
+- Treat every deterministic news item as monitor-only with zero directional weight until authenticated provenance is implemented; source labels and URL hosts alone are not proof.
+- Treat deterministic `scripts/advisor.py` output as research-only. Its `NO_TRADE` gate, null sizing, data-quality constraints, and social-news gates must not be converted mechanically into an action.
 - Execute the relevant local workflow for natural-language advisory or discovery requests; do not ask the human to run CLI commands unless local execution is blocked by credentials, permissions, or missing context.
 - Avoid unnecessary function decomposition. Extract functions only when it improves readability, reuse, or testability.
 
@@ -59,7 +62,7 @@ Required flow:
 
 4. If subagents are unavailable or blocked, simulate the same roles serially and state that limitation.
 
-5. Synthesize through `portfolio_cio_quant` or the main context. Include rating, action, max position, entry/invalidation plan, confidence, opposing evidence, data gaps, and `requires_human_approval=true`.
+5. Synthesize through `portfolio_cio_quant` or the main context. Include research rating, `action=no_trade`, `trade_gate=NO_TRADE`, null position delta/max position, review/invalidation conditions, confidence, opposing evidence, data gaps, and `requires_human_approval=true`. Keep sizing null until a typed policy and deterministic feasibility validator is implemented and independently tested.
 
 Generate a coordination prompt only when another agent context needs to be handed the workflow:
 
@@ -104,6 +107,10 @@ Validate agent setup with:
 ```bash
 uv run python scripts/setup_codex_agents.py --smoke
 ```
+
+## Repository Portfolio Skill
+
+The repository-scoped `$stocksnet-portfolio-oversight` skill lives in `.agents/skills/stocksnet-portfolio-oversight/`. Use it for portfolio health checks, drift or rebalancing consultations, cadence questions, and scheduled read-only oversight. Select the smallest applicable mode: `daily-monitor`, `monthly-drift`, `quarterly-review`, or `event-review`. The skill must preserve this project's research-only, no-order, human-approval, and listed-securities scope boundaries.
 
 ## Maintenance And Self-Improvement
 

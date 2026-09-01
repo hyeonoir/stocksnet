@@ -9,7 +9,7 @@ to pass through this structured risk gate.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from math import sqrt
 from statistics import stdev
 from typing import Any
@@ -28,6 +28,7 @@ class EvidencePacket:
     missing_data: list[str] = field(default_factory=list)
     do_not_use_claims: list[str] = field(default_factory=list)
     recommended_weight_impact: float = 0.0
+    constraints: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -35,12 +36,15 @@ class PortfolioDecision:
     ticker: str
     rating: str
     action: str
-    position_delta_pct: float
-    max_position_pct: float
+    decision_status: str
+    position_delta_pct: float | None
+    max_position_pct: float | None
     time_horizon: str
     entry_plan: str
     risk_controls: dict[str, Any]
     confidence: str
+    research_signal_score: float
+    actionability_reasons: list[str]
     requires_human_approval: bool
     rationale: str
     generated_at: str
@@ -66,7 +70,7 @@ def _number(value: Any) -> float | None:
     if value is None or value == "":
         return None
     if isinstance(value, dict):
-        for key in ("amountAfterCost", "amount", "value"):
+        for key in ("amount", "amountAfterCost", "value"):
             parsed = _number(value.get(key))
             if parsed is not None:
                 return parsed
@@ -86,17 +90,63 @@ def _nested(data: Any, *path: str) -> Any:
     return current
 
 
+def _row_is_at_or_before(row: dict[str, Any], as_of: Any) -> bool:
+    if not as_of:
+        return True
+    row_timestamp = str(row.get("date") or row.get("datetime") or row.get("timestamp") or row.get("period") or "")
+    as_of_timestamp = str(as_of)
+    if not row_timestamp or not as_of_timestamp:
+        return False
+    try:
+        if len(row_timestamp) == 10:
+            row_dt = datetime.combine(datetime.fromisoformat(row_timestamp).date(), time.max, tzinfo=UTC)
+        else:
+            row_dt = datetime.fromisoformat(row_timestamp.replace("Z", "+00:00"))
+        if len(as_of_timestamp) == 10:
+            as_of_dt = datetime.combine(datetime.fromisoformat(as_of_timestamp).date(), time.max, tzinfo=UTC)
+        else:
+            as_of_dt = datetime.fromisoformat(as_of_timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if row_dt.tzinfo is None or row_dt.utcoffset() is None or as_of_dt.tzinfo is None or as_of_dt.utcoffset() is None:
+        return False
+    return row_dt.astimezone(UTC) <= as_of_dt.astimezone(UTC)
+
+
+def _latest_dated_row(payload: Any, as_of: Any = None) -> dict[str, Any] | None:
+    rows = [row for row in _items(payload) if isinstance(row, dict)]
+    rows = [row for row in rows if _row_is_at_or_before(row, as_of)]
+    dated_rows = [
+        (str(row.get("date") or row.get("datetime") or row.get("timestamp") or row.get("period") or ""), row)
+        for row in rows
+    ]
+    dated_rows = [item for item in dated_rows if item[0]]
+    if dated_rows:
+        return max(dated_rows, key=lambda item: item[0])[1]
+    return rows[-1] if len(rows) == 1 else None
+
+
 def _eod_rows(dossier: dict[str, Any]) -> list[dict[str, Any]]:
     rows = _items(_nested(dossier, "price", "eod"))
-    clean_rows = [row for row in rows if isinstance(row, dict) and _number(row.get("adjusted_close") or row.get("close")) is not None]
+    as_of = _nested(dossier, "metadata", "to")
+    clean_rows = [
+        row
+        for row in rows
+        if isinstance(row, dict)
+        and _row_is_at_or_before(row, as_of)
+        and _number(row.get("adjusted_close") or row.get("close")) is not None
+    ]
     return sorted(clean_rows, key=lambda row: str(row.get("date") or row.get("datetime") or ""))
 
 
 def _holding_for(ticker: str, portfolio: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not portfolio:
+    if not isinstance(portfolio, dict) or not portfolio:
         return None
     ticker_root = ticker.split(".")[0].upper()
-    holdings = _items(_nested(portfolio, "holdings", "items") or _nested(portfolio, "holdings") or portfolio)
+    holdings_payload = _nested(portfolio, "holdings", "items") or _nested(portfolio, "holdings")
+    if not holdings_payload:
+        holdings_payload = portfolio.get("normalizedHoldings")
+    holdings = _items(holdings_payload or portfolio)
     for item in holdings:
         if not isinstance(item, dict):
             continue
@@ -104,6 +154,16 @@ def _holding_for(ticker: str, portfolio: dict[str, Any] | None) -> dict[str, Any
         if symbol in {ticker.upper(), ticker_root}:
             return item
     return None
+
+
+def _issuer_aliases(dossier: dict[str, Any]) -> list[str]:
+    general = _nested(dossier, "fundamentals", "General")
+    candidates = [
+        _nested(dossier, "metadata", "name"),
+        _nested(dossier, "metadata", "company_name"),
+        general.get("Name") if isinstance(general, dict) else None,
+    ]
+    return list(dict.fromkeys(str(value).strip() for value in candidates if value and len(str(value).strip()) >= 3))
 
 
 def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[str, Any] | None = None) -> EvidencePacket:
@@ -135,12 +195,44 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
     else:
         evidence.append("Fundamentals payload is present.")
 
+    retrieved_at = _nested(dossier, "metadata", "retrieved_at")
+    decision_date = _nested(dossier, "metadata", "to")
+    point_in_time_certified = _nested(dossier, "metadata", "point_in_time_certified") is True
+    if (
+        retrieved_at
+        and decision_date
+        and not _row_is_at_or_before({"timestamp": retrieved_at}, decision_date)
+        and not point_in_time_certified
+    ):
+        blocked.append("Historical dossier is not point-in-time certified for the requested decision date.")
+        do_not_use.append("Do not use current quotes, revised macro data, or current fundamentals in historical replay.")
+    elif not retrieved_at:
+        missing.append("Dossier retrieval timestamp is missing; historical point-in-time claims are unsupported.")
+
     if portfolio:
-        holding = _holding_for(ticker, portfolio)
-        if holding:
-            evidence.append(f"Portfolio holding found: quantity={holding.get('quantity')}, avg={holding.get('averagePurchasePrice')}.")
+        if not isinstance(portfolio, dict):
+            blocked.append("Portfolio payload root must be a JSON object.")
+            do_not_use.append("Do not use malformed portfolio input for exposure or sizing claims.")
         else:
-            evidence.append("No current portfolio holding found for ticker.")
+            holding = _holding_for(ticker, portfolio)
+            if holding:
+                evidence.append(
+                    f"Portfolio holding found: quantity={holding.get('quantity')}, "
+                    f"avg={holding.get('averagePurchasePrice')}."
+                )
+            else:
+                evidence.append("No current portfolio holding found for ticker.")
+            portfolio_metadata = (
+                portfolio.get("analysisMetadata") if isinstance(portfolio.get("analysisMetadata"), dict) else {}
+            )
+            portfolio_decision_as_of = portfolio_metadata.get("decisionAsOf")
+            if (
+                decision_date
+                and portfolio_decision_as_of
+                and not _row_is_at_or_before({"timestamp": portfolio_decision_as_of}, decision_date)
+            ):
+                blocked.append("Portfolio snapshot is from after the dossier decision date.")
+                do_not_use.append("Do not combine future portfolio observations with earlier market evidence.")
 
     news = dossier.get("news") if isinstance(dossier.get("news"), dict) else {}
     source_status = news.get("supplemental_source_status") if isinstance(news.get("supplemental_source_status"), dict) else {}
@@ -165,7 +257,6 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
     stance = "neutral"
     confidence = 0.85
     if blocked:
-        stance = "bearish"
         confidence = 0.95
     elif len(missing) >= 2:
         confidence = 0.45
@@ -180,19 +271,14 @@ def data_quality_packet(ticker: str, dossier: dict[str, Any], portfolio: dict[st
         risks=blocked,
         missing_data=missing,
         do_not_use_claims=missing + blocked + do_not_use,
-        recommended_weight_impact=-0.08 if blocked else (-0.02 if missing else 0.0),
+        recommended_weight_impact=0.0,
+        constraints={"trade_blocked": bool(blocked)},
     )
 
 
-def _latest_observation_value(series_payload: Any) -> float | None:
-    observations = _items(series_payload)
-    for row in reversed(observations):
-        if not isinstance(row, dict):
-            continue
-        value = _number(row.get("value"))
-        if value is not None:
-            return value
-    return None
+def _latest_observation_value(series_payload: Any, as_of: Any = None) -> float | None:
+    row = _latest_dated_row(series_payload, as_of)
+    return _number(row.get("value")) if row else None
 
 
 def macro_packet(dossier: dict[str, Any], fed_dossier: dict[str, Any] | None = None) -> EvidencePacket:
@@ -202,12 +288,14 @@ def macro_packet(dossier: dict[str, Any], fed_dossier: dict[str, Any] | None = N
     risks: list[str] = []
     missing: list[str] = []
     score = 0.0
+    decision_as_of = _nested(dossier, "metadata", "to")
 
     if not indicators:
         missing.append("Macro indicators are missing.")
     for name, payload in indicators.items():
-        rows = _items(payload)
-        latest = rows[-1] if rows and isinstance(rows[-1], dict) else payload if isinstance(payload, dict) else None
+        latest = _latest_dated_row(payload, decision_as_of) or (
+            payload if isinstance(payload, dict) and _row_is_at_or_before(payload, decision_as_of) else None
+        )
         value = _number((latest or {}).get("value") or (latest or {}).get("actual") or (latest or {}).get("rate"))
         evidence.append(f"{name}: {'available' if value is not None else 'present, value not normalized'}.")
         lname = name.lower()
@@ -227,13 +315,14 @@ def macro_packet(dossier: dict[str, Any], fed_dossier: dict[str, Any] | None = N
 
     fred = fed_dossier.get("fred") if isinstance(fed_dossier, dict) and isinstance(fed_dossier.get("fred"), dict) else {}
     if fred:
-        dgs2 = _latest_observation_value(fred.get("DGS2"))
-        dgs10 = _latest_observation_value(fred.get("DGS10"))
-        t10y2y = _latest_observation_value(fred.get("T10Y2Y"))
-        breakeven = _latest_observation_value(fred.get("T10YIE"))
-        fed_upper = _latest_observation_value(fred.get("DFEDTARU"))
-        fed_lower = _latest_observation_value(fred.get("DFEDTARL"))
-        unrate = _latest_observation_value(fred.get("UNRATE"))
+        fed_as_of = decision_as_of or _nested(fed_dossier, "metadata", "to")
+        dgs2 = _latest_observation_value(fred.get("DGS2"), fed_as_of)
+        dgs10 = _latest_observation_value(fred.get("DGS10"), fed_as_of)
+        t10y2y = _latest_observation_value(fred.get("T10Y2Y"), fed_as_of)
+        breakeven = _latest_observation_value(fred.get("T10YIE"), fed_as_of)
+        fed_upper = _latest_observation_value(fred.get("DFEDTARU"), fed_as_of)
+        fed_lower = _latest_observation_value(fred.get("DFEDTARL"), fed_as_of)
+        unrate = _latest_observation_value(fred.get("UNRATE"), fed_as_of)
 
         if fed_upper is not None and fed_lower is not None:
             evidence.append(f"Fed target range: {fed_lower:.2f}% to {fed_upper:.2f}%.")
@@ -270,7 +359,9 @@ def macro_packet(dossier: dict[str, Any], fed_dossier: dict[str, Any] | None = N
         rows = [
             row
             for row in _items(payload)
-            if isinstance(row, dict) and _number(row.get("adjusted_close") or row.get("close")) is not None
+            if isinstance(row, dict)
+            and _row_is_at_or_before(row, decision_as_of)
+            and _number(row.get("adjusted_close") or row.get("close")) is not None
         ]
         rows.sort(key=lambda row: str(row.get("date") or row.get("datetime") or ""))
         if not rows:
@@ -365,6 +456,7 @@ def price_packet(dossier: dict[str, Any]) -> EvidencePacket:
         risks.append("High realized volatility requires smaller sizing and wider invalidation bands.")
 
     technicals = dossier.get("technical") if isinstance(dossier.get("technical"), dict) else {}
+    decision_as_of = _nested(dossier, "metadata", "to")
     for name, label, fields in (
         ("rsi", "RSI", ("rsi", "value")),
         ("macd", "MACD", ("macd", "value")),
@@ -372,8 +464,7 @@ def price_packet(dossier: dict[str, Any]) -> EvidencePacket:
         ("ema", "EMA", ("ema", "value")),
         ("volatility", "technical volatility", ("volatility", "value")),
     ):
-        rows = _items(technicals.get(name))
-        latest_row = next((row for row in reversed(rows) if isinstance(row, dict)), None)
+        latest_row = _latest_dated_row(technicals.get(name), decision_as_of)
         if latest_row is None:
             continue
         value = None
@@ -383,12 +474,14 @@ def price_packet(dossier: dict[str, Any]) -> EvidencePacket:
                 break
         if value is None:
             continue
+        indicator_as_of = latest_row.get("date") or latest_row.get("datetime") or latest_row.get("timestamp")
+        as_of_suffix = f" (as of {indicator_as_of})" if indicator_as_of else ""
         if name == "macd":
             signal = _number(latest_row.get("signal"))
             if signal is not None:
-                evidence.append(f"{label}: {value:.2f} vs signal {signal:.2f}.")
+                evidence.append(f"{label}: {value:.2f} vs signal {signal:.2f}{as_of_suffix}.")
                 continue
-        evidence.append(f"{label}: {value:.2f}.")
+        evidence.append(f"{label}: {value:.2f}{as_of_suffix}.")
         if name == "rsi":
             if value >= 70:
                 risks.append("RSI is extended; avoid treating momentum as a fresh entry signal without pullback confirmation.")
@@ -476,17 +569,16 @@ def fundamental_packet(dossier: dict[str, Any]) -> EvidencePacket:
 
 def news_event_packet(dossier: dict[str, Any]) -> EvidencePacket:
     news = dossier.get("news") if isinstance(dossier.get("news"), dict) else {}
-    analysis = news.get("analysis") if isinstance(news.get("analysis"), dict) else None
-    if analysis is None:
-        from stocksnet.news import analyze_news
+    from stocksnet.news import analyze_news
 
-        analysis = analyze_news(
-            str(_nested(dossier, "metadata", "ticker") or ""),
-            news.get("articles"),
-            news.get("sentiment"),
-            news.get("word_weights"),
-            _nested(dossier, "metadata", "to"),
-        ).to_dict()
+    analysis = analyze_news(
+        str(_nested(dossier, "metadata", "ticker") or ""),
+        news.get("articles"),
+        news.get("sentiment"),
+        news.get("word_weights"),
+        _nested(dossier, "metadata", "to"),
+        entity_aliases=_issuer_aliases(dossier),
+    ).to_dict()
 
     raw_count = int(_number(analysis.get("article_count_raw")) or 0)
     deduped_count = int(_number(analysis.get("article_count_deduped")) or 0)
@@ -515,6 +607,28 @@ def news_event_packet(dossier: dict[str, Any]) -> EvidencePacket:
     top_sources = sorted(source_counts.items(), key=lambda item: item[1], reverse=True)[:4]
     if top_sources:
         evidence.append("Top news sources: " + ", ".join(f"{source}={count}" for source, count in top_sources) + ".")
+    monitoring_summary = analysis.get("monitoring_summary") if isinstance(analysis.get("monitoring_summary"), dict) else {}
+    monitor_count = int(_number(monitoring_summary.get("article_count")) or 0)
+    if monitor_count:
+        evidence.append(f"Monitor-only non-directional articles: {monitor_count}.")
+        monitor_events = monitoring_summary.get("event_counts") if isinstance(monitoring_summary.get("event_counts"), dict) else {}
+        if monitor_events:
+            evidence.append(
+                "Monitor-only event tags: "
+                + ", ".join(f"{category}={count}" for category, count in sorted(monitor_events.items())[:5])
+                + "."
+            )
+        negative_monitor_titles = (
+            monitoring_summary.get("negative_event_titles")
+            if isinstance(monitoring_summary.get("negative_event_titles"), list)
+            else []
+        )
+        if negative_monitor_titles:
+            risks.append(
+                "Unverified monitor-only chatter contains adverse event language; verify against an independent official source: "
+                + "; ".join(str(title) for title in negative_monitor_titles[:3])
+                + "."
+            )
     unknown_count = int(_number(source_counts.get("unknown")) or 0)
     social_count = sum(
         int(_number(count) or 0)
@@ -567,6 +681,8 @@ def news_event_packet(dossier: dict[str, Any]) -> EvidencePacket:
             evidence.append(f"News quality flag: {text}.")
         elif text == "WORD_WEIGHTS_UNAVAILABLE":
             missing.append("News word weights are unavailable.")
+        elif text.startswith("UNVERIFIED_PROVENANCE_"):
+            missing.append("Some news items lack verified source provenance and were kept monitor-only.")
 
     for item in (analysis.get("top_risks") if isinstance(analysis.get("top_risks"), list) else [])[:3]:
         if not isinstance(item, dict):
@@ -594,7 +710,7 @@ def news_event_packet(dossier: dict[str, Any]) -> EvidencePacket:
 
 
 def portfolio_risk_packet(ticker: str, portfolio: dict[str, Any] | None) -> EvidencePacket:
-    if not portfolio:
+    if portfolio is None:
         return EvidencePacket(
             agent="portfolio_risk",
             stance="neutral",
@@ -602,38 +718,103 @@ def portfolio_risk_packet(ticker: str, portfolio: dict[str, Any] | None) -> Evid
             missing_data=["Portfolio payload is missing; final sizing must require human approval."],
             do_not_use_claims=["Do not infer current position size or concentration without portfolio data."],
         )
-
-    holding = _holding_for(ticker, portfolio)
-    total_value = _number(_nested(portfolio, "holdings", "marketValue") or _nested(portfolio, "holdings", "marketValue", "amountAfterCost"))
-    if total_value is None:
-        total_value = _number(_nested(portfolio, "holdings", "marketValue", "amount"))
-    holding_value = _number((holding or {}).get("marketValue")) if holding else None
-    if holding_value is None and holding:
-        holding_value = _number(_nested(holding, "marketValue", "amountAfterCost") or _nested(holding, "marketValue", "amount"))
+    if not isinstance(portfolio, dict):
+        return EvidencePacket(
+            agent="portfolio_risk",
+            stance="neutral",
+            confidence=0.95,
+            missing_data=["Portfolio payload root must be a JSON object; exposure arithmetic is blocked."],
+            do_not_use_claims=["Do not infer exposure or sizing from malformed portfolio input."],
+            constraints={"sizing_blocked": True, "portfolio_payload_validation": "FAIL"},
+        )
+    if not portfolio:
+        return EvidencePacket(
+            agent="portfolio_risk",
+            stance="neutral",
+            confidence=0.25,
+            missing_data=["Portfolio payload is empty; final sizing must require human approval."],
+            do_not_use_claims=["Do not infer current position size or concentration without holdings data."],
+            constraints={"sizing_blocked": True, "portfolio_payload_validation": "EMPTY"},
+        )
 
     evidence: list[str] = []
     risks: list[str] = []
     missing: list[str] = []
-    impact = 0.0
     stance = "neutral"
+    constraints: dict[str, Any] = {"sizing_blocked": True}
 
-    if holding:
-        evidence.append(f"Current holding exists: quantity={holding.get('quantity')}, currency={holding.get('currency')}.")
+    analysis_metadata = portfolio.get("analysisMetadata") if isinstance(portfolio.get("analysisMetadata"), dict) else {}
+    holding = _holding_for(ticker, portfolio)
+    normalized_portfolio = isinstance(portfolio.get("normalizedHoldings"), list)
+    if normalized_portfolio:
+        from stocksnet.portfolio import normalized_portfolio_integrity_issues
+
+        validation = analysis_metadata.get("validation") if isinstance(analysis_metadata.get("validation"), dict) else {}
+        validation_status = validation.get("status")
+        constraints["normalizer_validation"] = validation_status or "MISSING"
+        integrity_issues = normalized_portfolio_integrity_issues(portfolio)
+        contract_valid = not integrity_issues
+        constraints["normalizer_contract_validation"] = "PASS" if contract_valid else "FAIL"
+        constraints["normalizer_contract_issues"] = integrity_issues
+        constraints["point_in_time_certified"] = False
+        total_value_payload = _nested(portfolio, "totals", "normalizedInvestedSleeve", "amount")
+        holding_value = _number(_nested(holding, "normalizedValue", "amount")) if holding else None
+        if validation_status != "PASS" or not contract_valid:
+            missing.append(
+                "Normalized portfolio schema, scope, or normalizer contract did not pass; totals and weights must not be used."
+            )
+            total_value_payload = None
+            holding_value = None
+        if analysis_metadata.get("pointInTimeCertified") is not True:
+            missing.append(
+                "Authenticated point-in-time portfolio provenance is unavailable; treat weights as research-only arithmetic."
+            )
+    else:
+        total_value_payload = _nested(portfolio, "holdings", "marketValue", "amount")
+        holding_value = _number(_nested(holding, "marketValue", "amount")) if holding else None
+    total_value = _number(total_value_payload)
+    value_currency = analysis_metadata.get("valueCurrency")
+    valuation_scope = analysis_metadata.get("valuationScope")
+    listed_securities_scope = valuation_scope == "listed_securities_sleeve_only"
+    constraints["weight_basis"] = (
+        "listed_securities_sleeve_only" if listed_securities_scope else "reported_listed_securities_holdings"
+    )
+    constraints["policy_input_required"] = True
+    if isinstance(total_value_payload, dict):
+        currencies = sorted(str(key).upper() for key, value in total_value_payload.items() if _number(value) is not None)
+        missing.append(
+            "Portfolio total contains multiple currencies without a validated common-currency NAV"
+            + (f" ({', '.join(currencies)})." if currencies else ".")
+        )
+    elif total_value is not None and not value_currency:
+        missing.append("Portfolio value currency and FX as-of metadata are missing.")
+    if listed_securities_scope:
+        evidence.append(
+            "Cash, external assets or liabilities, tax, and transaction costs are outside the operator-defined "
+            "listed-securities mandate."
+        )
+    missing.append("User-approved listed-securities target weights, drift bands, or concentration limits are not supplied.")
+
+    if holding and normalized_portfolio:
+        evidence.append(
+            "Reported normalized holding exists for research-only arithmetic: "
+            f"source currency={_nested(holding, 'sourceValue', 'currency')}, "
+            f"value currency={_nested(holding, 'normalizedValue', 'currency')}."
+        )
+    elif holding:
+        evidence.append(f"Reported holding exists: quantity={holding.get('quantity')}, currency={holding.get('currency')}.")
     else:
         evidence.append("No existing position found; any buy decision is a new position.")
 
     if total_value and holding_value is not None:
         position_pct = holding_value / total_value
-        evidence.append(f"Approximate position weight: {position_pct:.1%}.")
-        if position_pct > 0.15:
-            risks.append("Position is already concentrated above 15%; additions should be blocked or very small.")
-            impact = -0.05
-            stance = "bearish"
-        elif position_pct > 0.08:
-            risks.append("Position is moderately concentrated; cap incremental exposure.")
-            impact = -0.02
+        evidence.append(f"Observed listed-securities sleeve arithmetic weight (not PIT certified): {position_pct:.1%}.")
+        constraints.update({
+            "observed_position_weight_pct": round(position_pct, 6),
+            "value_currency": value_currency,
+        })
     else:
-        missing.append("Could not normalize total account value or holding market value.")
+        missing.append("Could not normalize total listed-securities sleeve value or holding market value.")
 
     return EvidencePacket(
         agent="portfolio_risk",
@@ -642,7 +823,8 @@ def portfolio_risk_packet(ticker: str, portfolio: dict[str, Any] | None) -> Evid
         key_evidence=evidence,
         risks=risks,
         missing_data=missing,
-        recommended_weight_impact=impact,
+        recommended_weight_impact=0.0,
+        constraints=constraints,
     )
 
 
@@ -660,7 +842,7 @@ def red_team_packet(packets: list[EvidencePacket]) -> EvidencePacket:
     if hard_blocks:
         risks.append("Some claims must be excluded because source data is missing or inconsistent.")
 
-    stance = "bearish" if risks else "neutral"
+    stance = "neutral"
     return EvidencePacket(
         agent="red_team",
         stance=stance,
@@ -669,7 +851,8 @@ def red_team_packet(packets: list[EvidencePacket]) -> EvidencePacket:
         risks=risks,
         missing_data=[],
         do_not_use_claims=hard_blocks,
-        recommended_weight_impact=-0.04 if risks else 0.0,
+        recommended_weight_impact=0.0,
+        constraints={"confidence_haircut_required": bool(risks)},
     )
 
 
@@ -679,6 +862,8 @@ def build_decision(
     portfolio: dict[str, Any] | None = None,
     fed_dossier: dict[str, Any] | None = None,
 ) -> PortfolioDecision:
+    if not isinstance(dossier, dict):
+        dossier = {}
     packets = [
         data_quality_packet(ticker, dossier, portfolio),
         macro_packet(dossier, fed_dossier),
@@ -689,52 +874,52 @@ def build_decision(
     ]
     packets.append(red_team_packet(packets))
 
-    score = sum(packet.recommended_weight_impact for packet in packets)
-    confidence_values = [packet.confidence for packet in packets]
+    directional_agents = {"macro_fed", "price_technical_liquidity", "fundamental_valuation", "news_event"}
+    score = sum(packet.recommended_weight_impact for packet in packets if packet.agent in directional_agents)
+    confidence_values = [packet.confidence for packet in packets if packet.agent in directional_agents]
     avg_confidence = sum(confidence_values) / len(confidence_values)
-    do_not_trade = any(packet.agent == "data_quality" and packet.risks for packet in packets)
+    red_team = next(packet for packet in packets if packet.agent == "red_team")
+    if red_team.constraints.get("confidence_haircut_required"):
+        avg_confidence *= 0.75
+    hard_data_block = any(packet.agent == "data_quality" and packet.risks for packet in packets)
     missing_count = sum(len(packet.missing_data) for packet in packets)
 
-    if do_not_trade:
-        rating = "Hold"
-        action = "avoid"
-        delta = 0.0
-        max_position = 0.0
+    if hard_data_block:
+        rating = "Research Unusable"
         confidence = "low"
     else:
         if score >= 0.045:
-            rating, action = "Buy", "increase"
+            rating = "Research Strong Positive"
         elif score >= 0.015:
-            rating, action = "Overweight", "increase"
+            rating = "Research Positive"
         elif score <= -0.045:
-            rating, action = "Sell", "exit"
+            rating = "Research Strong Negative"
         elif score <= -0.015:
-            rating, action = "Underweight", "reduce"
+            rating = "Research Negative"
         else:
-            rating, action = "Hold", "maintain"
+            rating = "Research Neutral"
 
         confidence = "high" if avg_confidence >= 0.7 and missing_count <= 1 else "medium" if avg_confidence >= 0.5 else "low"
-        if rating == "Buy":
-            delta = min(0.04, max(0.01, score))
-            max_position = 0.10 if confidence == "high" else 0.06
-        elif rating == "Overweight":
-            delta = min(0.02, max(0.005, score))
-            max_position = 0.08 if confidence != "low" else 0.04
-        elif rating == "Underweight":
-            delta = max(-0.03, min(-0.005, score))
-            max_position = 0.04
-        elif rating == "Sell":
-            delta = -1.0
-            max_position = 0.0
-        else:
-            delta = 0.0
-            max_position = 0.05 if confidence != "low" else 0.0
 
     latest_rows = _eod_rows(dossier)
     latest_close = _number(latest_rows[-1].get("adjusted_close") or latest_rows[-1].get("close")) if latest_rows else None
-    stop_loss = round(latest_close * 0.92, 2) if latest_close and rating in {"Buy", "Overweight"} else None
+    actionability_reasons = [
+        "The deterministic scorer has not passed point-in-time walk-forward validation or confidence calibration.",
+        "No typed listed-securities allocation policy or independently validated deterministic feasibility engine was supplied.",
+    ]
+    if hard_data_block:
+        actionability_reasons.append("A hard ticker or evidence-integrity mismatch is present.")
+    if missing_count:
+        actionability_reasons.append(f"Evidence packets report {missing_count} missing-data items.")
+    portfolio_packet = next(packet for packet in packets if packet.agent == "portfolio_risk")
+    if portfolio_packet.constraints.get("sizing_blocked"):
+        actionability_reasons.append(
+            "Listed-securities target/band and feasibility inputs are incomplete or unvalidated."
+        )
     risk_controls = {
-        "stop_loss": stop_loss,
+        "trade_gate": "NO_TRADE",
+        "stop_loss": None,
+        "reference_close": latest_close,
         "invalidation": [risk for packet in packets for risk in packet.risks][:8],
         "event_risks": [risk for packet in packets if packet.agent == "news_event" for risk in packet.risks],
     }
@@ -747,13 +932,16 @@ def build_decision(
     return PortfolioDecision(
         ticker=ticker,
         rating=rating,
-        action=action,
-        position_delta_pct=round(delta, 4),
-        max_position_pct=round(max_position, 4),
+        action="no_trade",
+        decision_status="research_only",
+        position_delta_pct=None,
+        max_position_pct=None,
         time_horizon="weeks",
-        entry_plan="Use staged execution only after data-quality checks pass; do not place orders automatically.",
+        entry_plan="No deterministic trade proposal. Resolve actionability gates, rerun specialist review, and require human approval.",
         risk_controls=risk_controls,
         confidence=confidence,
+        research_signal_score=round(score, 4),
+        actionability_reasons=actionability_reasons,
         requires_human_approval=True,
         rationale=rationale,
         generated_at=datetime.now(UTC).isoformat(),
@@ -763,18 +951,30 @@ def build_decision(
 
 
 def render_markdown(decision: PortfolioDecision) -> str:
+    delta_text = f"{decision.position_delta_pct:+.1%}" if decision.position_delta_pct is not None else "not proposed"
+    max_position_text = f"{decision.max_position_pct:.1%}" if decision.max_position_pct is not None else "not proposed"
     lines = [
         f"# Advisory Decision: {decision.ticker}",
         "",
         f"- Rating: **{decision.rating}**",
         f"- Action: **{decision.action}**",
-        f"- Position delta: {decision.position_delta_pct:+.1%}",
-        f"- Max position: {decision.max_position_pct:.1%}",
+        f"- Decision status: **{decision.decision_status}**",
+        f"- Position delta: {delta_text}",
+        f"- Max position: {max_position_text}",
+        f"- Research signal score: {decision.research_signal_score:+.4f}",
         f"- Confidence: {decision.confidence}",
         f"- Human approval required: {decision.requires_human_approval}",
         "",
+        "## Actionability Gate",
+        "",
+    ]
+    for item in decision.actionability_reasons:
+        lines.append(f"- {item}")
+    lines += [
+        "",
         "## Risk Controls",
         "",
+        f"- Trade gate: {decision.risk_controls.get('trade_gate')}",
         f"- Stop loss: {decision.risk_controls.get('stop_loss')}",
     ]
     for item in decision.risk_controls.get("invalidation", []):

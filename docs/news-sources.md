@@ -1,6 +1,6 @@
 # News Source Expansion Guide
 
-This project supports supplemental news inputs beyond EODHD. The implementation borrows the practical source set from TradingAgents and normalizes every source into the same article schema consumed by [stocksnet/news.py](/Users/hyeon/projects/stocksnet/stocksnet/news.py).
+This project supports supplemental news inputs beyond EODHD. The implementation borrows the practical source set from TradingAgents and normalizes every source into the same article schema consumed by [stocksnet/news.py](../stocksnet/news.py).
 
 ## Source Coverage
 
@@ -13,15 +13,19 @@ Built-in adapters:
 - `telegram`: Telethon-based channel message search from configured Telegram channels.
 - `gdelt`: public GDELT DOC 2.0 article search.
 - `sec`: SEC company ticker mapping plus `data.sec.gov/submissions`.
-- `rss`: official RSS feeds from [config/news_sources.json](/Users/hyeon/projects/stocksnet/config/news_sources.json).
+- `rss`: official RSS feeds from [config/news_sources.json](../config/news_sources.json).
 
 The default registry includes NVIDIA Newsroom, NVIDIA Blog, Apple Newsroom, Federal Reserve RSS feeds, and Reddit source definitions. Add company official feeds there instead of writing one-off collectors.
 
-Telegram channels live in [config/telegram_channels.json](/Users/hyeon/projects/stocksnet/config/telegram_channels.json). Keep this file to public channels or channels your account may read, and disable experimental channels until their source quality is reviewed.
+Telegram channels live in [config/telegram_channels.json](../config/telegram_channels.json). All currently listed channels are explicitly disabled and marked unverified. Keep this file to public channels or channels your account may read, and enable a channel only after ownership, redistribution rights, trust tier, entity scope, review date, and independence group are documented. Raw string entries also default to disabled.
 
 ## Collection Contract
 
-Ticker news and discovery workflows fetch independent source adapters in parallel, then merge results in the requested source order so downstream scoring remains deterministic. Each adapter keeps its own `source_status` entry; source failures are coverage limits and do not fail the whole bundle. `source_status` includes `duration_seconds` for source-level audit timing.
+Ticker news and discovery workflows fetch source adapters in parallel, then merge results in the requested source order so downstream scoring remains deterministic. Adapter count is not automatically independent-source count: normalized-title duplicates are collapsed and forwarded/syndicated copies must not be treated as confirmation. Each adapter keeps its own `source_status` entry; source failures are coverage limits and do not fail the whole bundle. `source_status` includes `duration_seconds` for source-level audit timing. Advisory always recomputes analysis from raw articles; a caller-supplied methodology version, stance, confidence, or aggregate score is not treated as an integrity proof.
+
+News analysis methodology `2.2.0` applies issuer/entity, timestamp, trust, and duplicate gates to build a monitoring queue. Every deterministic news item—including SEC and issuer-RSS-labelled items—has zero directional impact until ingestion supplies an authenticated provenance envelope; a URL hostname, registry source ID, or caller boolean is not identity proof. Future-dated or missing-date items are also gated. A query-injected or vendor symbol tag alone is insufficient for entity-relevant monitoring.
+
+Standalone bundles record `decision_time`, `retrieved_at`, `point_in_time_certified=false`, and `historical_replay_supported=false`. Publication/SEC acceptance time is retained, but it does not prove that every item was available to a historical decision process.
 
 Service-internal fan-out stays conservative. Reddit subreddit/query loops, GDELT query loops, RSS feed loops, and Telegram channel loops are not parallelized at the project layer because those requests share the same service-level rate limits and authentication policy.
 
@@ -115,7 +119,7 @@ uv run python scripts/news_sources.py telegram-auth --reset-session --phone "+82
 
 You can also set `TELEGRAM_PHONE=+8210...` in `.env` and run `telegram-auth --reset-session`.
 
-Telegram uses a local Telethon SQLite session. The project serializes access to the configured session with a sibling `.lock` file, so concurrent advisory commands should no longer corrupt or lock the same session database. If `database is locked` still appears, stop other running advisory/news commands and rerun `telegram-auth --reset-session` after they exit.
+Telegram uses a local Telethon SQLite session. The project serializes access to the configured session with a sibling `.lock` file and forces the session plus SQLite sidecars to owner-only `0600`. If `database is locked` still appears, stop other running advisory/news commands and rerun `telegram-auth --reset-session` after they exit.
 
 Add public channels or channels your account may read to `config/telegram_channels.json`:
 
@@ -126,12 +130,15 @@ Add public channels or channels your account may read to `config/telegram_channe
   "entity": "@example_channel",
   "enabled": true,
   "trust_tier": "broker_research",
+  "verified_owner": true,
+  "reviewed_at": "2026-09-02",
+  "independence_group": "example_broker",
   "entity_hints": ["GLOBAL_MACRO"],
   "tags": ["telegram", "macro", "broker_research"]
 }
 ```
 
-For ticker-specific analysis, Telegram search defaults to the ticker root. Use a channel-level `query` when a market-wide channel needs a fixed search term.
+For ticker-specific analysis, Telegram search defaults to the ticker root. Use a channel-level `query` when a market-wide channel needs a fixed search term. Telegram messages are never directional merely because they matched the search; they need independent primary/high-quality corroboration.
 
 ## GDELT Rate Limits
 
@@ -178,17 +185,21 @@ Manual JSON/JSONL accepts these fields:
 - `symbols`
 - `tags`
 - `sentiment` from `-1.0` to `1.0`
-- `trust_tier`
+- `trust_tier` (retained only as a claimed audit label; manual input is always normalized to `user_supplied` and monitor-only)
 
 For subscriber-only articles, store your own short summary and URL rather than full paywalled text unless you have a separate right to retain the text.
 
 ## Operating Rules
 
 - Keep raw source evidence separate from derived `news.analysis`.
-- Treat social sources as `social_chatter`; they can affect risk awareness but should not dominate sizing.
-- Treat Telegram as a messaging source. Separate official channels, broker research, analyst commentary, and unverified chatter through `trust_tier`.
+- Treat every collected news item as monitor-only in the deterministic layer. Social sources remain `social_chatter` and are particularly manipulation-prone.
+- Treat Telegram as a messaging source. Separate official channels, broker research, analyst commentary, and unverified chatter through reviewed structured metadata. Unverified channels stay disabled.
+- Require issuer relevance and a publication timestamp no later than the decision time before an item enters event monitoring. Missing or future timestamps block historical use.
+- Do not count exact/near-title cross-posts or syndicated copies as independent confirmation.
 - Source-driven discovery defaults to `--min-sources 2 --min-trusted-sources 1`. Treat `single_source`, `social_only`, `no_trusted_source`, and `instrument_unverified` quality flags as gating items, not conclusions.
 - Treat `theme_mismatch` as a discovery rejection unless the user asks to widen the theme.
-- Treat SEC/company/Fed RSS as `primary_official`.
+- Treat SEC acceptance timestamps and versioned company/Fed RSS entries as source claims useful for routing, not authenticated provenance. Reverify official events directly for qualitative specialist review; deterministic direction remains zero.
 - Treat missing API keys or source failures as coverage limits, not bearish facts.
 - Prefer registry updates for official RSS feeds. Add code only when a source needs a genuinely different protocol.
+
+See [financial-agent-audit.md](financial-agent-audit.md) for the evidence behind these controls and the remaining origin-provenance, bot/manipulation, and point-in-time roadmap.

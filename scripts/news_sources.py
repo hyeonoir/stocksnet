@@ -32,10 +32,17 @@ def write_or_print(payload: Any, output: str | None) -> None:
 
 
 def command_list_sources(args: argparse.Namespace) -> None:
-    from stocksnet.news_sources import DEFAULT_SOURCES, load_registry, load_telegram_registry
+    from stocksnet.news_sources import (
+        DEFAULT_SOURCES,
+        load_registry,
+        load_telegram_registry,
+        telegram_channel_verified,
+        telegram_channels_from_registry,
+    )
 
     registry = load_registry(args.registry_json)
     telegram_registry = load_telegram_registry(args.telegram_registry_json)
+    telegram_channels = telegram_channels_from_registry(telegram_registry)
     payload = {
         "adapters": [
             {"source": source, "enabled_by_default": True}
@@ -51,7 +58,12 @@ def command_list_sources(args: argparse.Namespace) -> None:
         },
         "rss_sources": registry.get("rss_sources", []),
         "reddit_sources": registry.get("reddit_sources", registry.get("subreddits", [])),
-        "telegram_channels": telegram_registry.get("channels", []),
+        "telegram_registry_status": {
+            "configured_count": len(telegram_channels),
+            "active_verified_count": sum(telegram_channel_verified(channel) for channel in telegram_channels),
+            "policy": "enabled + verified_owner + non-future review within 365 days + independence_group required",
+        },
+        "telegram_channels": telegram_channels,
         "global_news_queries": registry.get("global_news_queries", []),
     }
     print_json(payload)
@@ -140,7 +152,7 @@ def command_manual_article(args: argparse.Namespace) -> None:
         "symbols": args.symbols or [args.ticker],
         "tags": args.tags or ["manual"],
         "sentiment": args.sentiment,
-        "trust_tier": args.trust_tier,
+        "claimed_trust_tier": args.trust_tier,
     }
     normalized = normalize_manual_article(payload, args.ticker)
     if args.output_jsonl:
@@ -237,7 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
     manual.add_argument("--symbols", nargs="*")
     manual.add_argument("--tags", nargs="*")
     manual.add_argument("--sentiment", type=float)
-    manual.add_argument("--trust-tier", default="user_supplied")
+    manual.add_argument(
+        "--trust-tier",
+        default="user_supplied",
+        help="Claimed label retained for audit only; manual input always remains user_supplied and monitor-only",
+    )
     manual.add_argument("--output-jsonl", help="Append normalized article JSON to this JSONL file")
     manual.set_defaults(func=command_manual_article)
 

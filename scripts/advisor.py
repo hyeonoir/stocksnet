@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +18,10 @@ if str(ROOT_DIR) not in sys.path:
 def _load_json(path: str | None) -> dict[str, Any] | None:
     if not path:
         return None
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise SystemExit(f"JSON input must contain an object at the root: {path}")
+    return payload
 
 
 def _fetch_eodhd_dossier(args: argparse.Namespace) -> dict[str, Any]:
@@ -28,30 +31,39 @@ def _fetch_eodhd_dossier(args: argparse.Namespace) -> dict[str, Any]:
     eodhd.load_env()
     from_date = args.from_date or (date.today() - timedelta(days=args.days)).isoformat()
     to_date = args.to_date or date.today().isoformat()
+    word_weight_from = eodhd.news_word_weight_from_date(from_date, to_date)
     ticker = args.ticker
-    news_articles = eodhd.api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    news_articles = eodhd.normalize_eodhd_news_articles(
+        eodhd.api_get("/news", {"s": ticker, "from": from_date, "to": to_date, "limit": args.news_limit})
+    )
     news_sentiment = eodhd.api_get("/sentiments", {"s": ticker, "from": from_date, "to": to_date})
     news_word_weights = eodhd.api_get_optional(
         "/news-word-weights",
         {
             "s": ticker,
-            "filter[date_from]": from_date,
+            "filter[date_from]": word_weight_from,
             "filter[date_to]": to_date,
             "page[limit]": args.news_word_limit,
         },
     )
+    fundamentals = eodhd.api_get(f"/fundamentals/{ticker}")
+    general = fundamentals.get("General") if isinstance(fundamentals, dict) and isinstance(fundamentals.get("General"), dict) else {}
+    aliases = [general.get("Name")] if general.get("Name") else []
     payload: dict[str, Any] = {
         "metadata": {
             "ticker": ticker,
             "from": from_date,
             "to": to_date,
             "source": "EODHD",
+            "retrieved_at": datetime.now(UTC).isoformat(),
+            "point_in_time_certified": False,
+            "historical_replay_supported": False,
         },
         "price": {
             "quote": eodhd.api_get(f"/real-time/{ticker}"),
             "eod": eodhd.api_get(f"/eod/{ticker}", {"from": from_date, "to": to_date, "period": "d"}),
         },
-        "fundamentals": eodhd.api_get(f"/fundamentals/{ticker}"),
+        "fundamentals": fundamentals,
         "events": {
             "earnings": eodhd.api_get("/calendar/earnings", {"from": from_date, "to": to_date, "symbols": ticker}),
             "trends": eodhd.api_get("/calendar/trends", {"symbols": ticker}),
@@ -60,7 +72,15 @@ def _fetch_eodhd_dossier(args: argparse.Namespace) -> dict[str, Any]:
             "articles": news_articles,
             "sentiment": news_sentiment,
             "word_weights": news_word_weights,
-            "analysis": analyze_news(ticker, news_articles, news_sentiment, news_word_weights, to_date).to_dict(),
+            "word_weights_window": {"from": word_weight_from, "to": to_date, "max_inclusive_days": 100},
+            "analysis": analyze_news(
+                ticker,
+                news_articles,
+                news_sentiment,
+                news_word_weights,
+                to_date,
+                entity_aliases=aliases,
+            ).to_dict(),
         },
         "technical": {
             name: eodhd.api_get(f"/technical/{ticker}", {"function": name, "period": 50, "from": from_date, "to": to_date, "order": "d"})

@@ -29,6 +29,7 @@ EXPECTED_DOCS = {
     "docs/quality-gates.md",
     "docs/advisory-agent-architecture.md",
 }
+REPOSITORY_SKILL = ROOT_DIR / ".agents" / "skills" / "stocksnet-portfolio-oversight"
 
 
 def main() -> None:
@@ -40,6 +41,41 @@ def main() -> None:
     if missing_docs:
         raise SystemExit("Missing agent operating docs: " + ", ".join(missing_docs))
     print("OK agent operating docs are present")
+
+    skill_file = REPOSITORY_SKILL / "SKILL.md"
+    skill_interface = REPOSITORY_SKILL / "agents" / "openai.yaml"
+    missing_skill_files = [str(path.relative_to(ROOT_DIR)) for path in (skill_file, skill_interface) if not path.exists()]
+    if missing_skill_files:
+        raise SystemExit("Missing repository oversight skill files: " + ", ".join(missing_skill_files))
+    skill_text = skill_file.read_text(encoding="utf-8")
+    interface_text = skill_interface.read_text(encoding="utf-8")
+    skill_sections = skill_text.split("---", 2)
+    if len(skill_sections) != 3 or skill_sections[0].strip():
+        raise SystemExit("Repository oversight skill must start with YAML frontmatter")
+    frontmatter = {}
+    for line in skill_sections[1].strip().splitlines():
+        if ":" in line:
+            key, value = line.split(":", 1)
+            frontmatter[key.strip()] = value.strip()
+    if frontmatter.get("name") != "stocksnet-portfolio-oversight":
+        raise SystemExit("Repository oversight skill frontmatter has an invalid name")
+    if not frontmatter.get("description"):
+        raise SystemExit("Repository oversight skill frontmatter is missing a description")
+    required_skill_fragments = (
+        "name: stocksnet-portfolio-oversight",
+        "listed-securities portfolio",
+        "daily-monitor",
+        "monthly-drift",
+        "quarterly-review",
+        "event-review",
+        "NO_ACTION / MONITOR_ONLY",
+    )
+    missing_skill_fragments = [fragment for fragment in required_skill_fragments if fragment not in skill_text]
+    if missing_skill_fragments:
+        raise SystemExit("Repository oversight skill missing fragments: " + ", ".join(missing_skill_fragments))
+    if "$stocksnet-portfolio-oversight" not in interface_text:
+        raise SystemExit("Repository oversight skill interface must explicitly invoke $stocksnet-portfolio-oversight")
+    print("OK repository oversight skill is present and structurally validated")
 
     agents_dir = ROOT_DIR / ".codex" / "agents"
     if not agents_dir.exists():
@@ -92,6 +128,7 @@ def main() -> None:
             "standing authorization",
             "data_quality_quant",
             "portfolio_cio_quant",
+            "검증된 상장증권 슬리브",
         )
         missing_phrases = [phrase for phrase in required_phrases if phrase not in result.stdout]
         if missing_phrases:

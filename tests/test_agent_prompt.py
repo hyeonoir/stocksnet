@@ -83,6 +83,25 @@ def test_build_codex_prompt_defaults_to_parallel_subagent_debate_and_commands():
     assert "중복 호출하지 않게 한다" in prompt
     assert "인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청" in prompt
     assert "명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다" in prompt
+    assert "decision_status=research_only" in prompt
+    assert "typed investment-policy/feasibility validator가 없으므로" in prompt
+    assert "검증된 상장증권 슬리브·사용자 승인 목표/밴드·feasibility 입력" in prompt
+    assert "실행형 action, max position, entry 수량을 제시하지 않는다" in prompt
+    assert "데이터 품질·레드팀·포트폴리오 제약을 방향성 점수로 합산하지 않는다" in prompt
+
+
+def test_prompt_requires_portfolio_fetch_only_for_portfolio_aware_sizing():
+    prompt = build_codex_prompt("내 포트폴리오에서 인텔 비중을 조정할까요?")
+
+    assert "--fetch-portfolio" in prompt
+    assert "일반 기업 리서치 요청에는" in prompt
+
+
+def test_discovery_prompt_preserves_no_trade_and_null_sizing():
+    prompt = build_codex_prompt("AI 반도체 종목을 발굴해 주세요")
+
+    assert "action은 `no_trade`" in prompt
+    assert "position delta와 max position은 null" in prompt
 
 
 def test_build_codex_prompt_can_force_serial_fallback():

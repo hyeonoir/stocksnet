@@ -1,4 +1,5 @@
 import contextlib
+from datetime import UTC, datetime, timedelta
 import json
 import sys
 import threading
@@ -15,14 +16,19 @@ from stocksnet.news_sources import (
     evaluate_theme_fit,
     extract_symbols_from_text,
     fetch_reddit,
+    fetch_registry_rss,
+    fetch_sec_submissions,
     fetch_telegram,
     gdelt_fetch_json,
     load_manual_articles,
     merge_news_bundle,
+    normalize_manual_article,
     parse_rss_feed,
     quote_type_allowed,
+    redact_error_text,
     score_discovery_candidates,
     symbols_from_article_payload,
+    telegram_channel_selected,
     telegram_channels_from_registry,
     yfinance_symbol_for_ticker,
 )
@@ -60,6 +66,23 @@ def test_load_manual_articles_from_jsonl(tmp_path):
     assert articles[1]["sentiment"]["polarity"] == -0.4
 
 
+def test_manual_article_cannot_self_promote_to_trusted_directional_source():
+    article = normalize_manual_article(
+        {
+            "title": "AAPL raises guidance",
+            "date": "2026-06-14T10:00:00+00:00",
+            "source_type": "filing",
+            "trust_tier": "primary_official",
+        },
+        "AAPL.US",
+    )
+
+    assert article["source_type"] == "manual"
+    assert article["trust_tier"] == "user_supplied"
+    assert article["claimed_trust_tier"] == "primary_official"
+    assert article["provenance_verified"] is False
+
+
 def test_parse_rss_feed_normalizes_items():
     rss = """<?xml version="1.0"?>
     <rss><channel>
@@ -75,6 +98,7 @@ def test_parse_rss_feed_normalizes_items():
         "source_id": "nvidia_test",
         "publisher": "NVIDIA Newsroom",
         "trust_tier": "primary_official",
+        "entity_hints": ["NVDA", "NVDA.US"],
         "tags": ["company_official"],
     }
 
@@ -88,12 +112,23 @@ def test_parse_rss_feed_normalizes_items():
 
 def test_build_news_bundle_manual_only_and_merge(tmp_path):
     path = tmp_path / "manual.json"
-    path.write_text(json.dumps({"title": "Company raises guidance", "content": "Management raises outlook.", "sentiment": 0.6}), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            {
+                "title": "Company raises guidance",
+                "content": "Management raises outlook.",
+                "date": "2026-06-14T08:00:00+00:00",
+                "sentiment": 0.6,
+            }
+        ),
+        encoding="utf-8",
+    )
 
     bundle = build_news_bundle("AAPL.US", sources=["none"], manual_paths=[str(path)], to_date="2026-06-14")
 
     assert bundle["source_status"]["manual"]["count"] == 1
-    assert bundle["analysis"]["stance"] == "bullish"
+    assert bundle["analysis"]["stance"] == "neutral"
+    assert bundle["analysis"]["quality_summary"]["directional_article_count"] == 0
 
     dossier = {"metadata": {"ticker": "AAPL.US", "to": "2026-06-14"}, "news": {"articles": []}}
     merged = merge_news_bundle(dossier, bundle, "AAPL.US")
@@ -123,7 +158,7 @@ def test_build_news_bundle_fetches_sources_in_parallel(monkeypatch):
             "status": {"ok": True, "count": 1},
         }
 
-    def fake_stocktwits(ticker, limit):
+    def fake_stocktwits(ticker, limit, from_date=None, to_date=None):
         mark_started("stocktwits")
         return {
             "articles": [{"title": "StockTwits article", "symbols": [ticker], "source": "stocktwits"}],
@@ -146,7 +181,7 @@ def test_build_news_bundle_isolates_source_exceptions(monkeypatch):
     def fail_eodhd(ticker, from_date, to_date, limit):
         raise RuntimeError("provider exploded")
 
-    def fake_stocktwits(ticker, limit):
+    def fake_stocktwits(ticker, limit, from_date=None, to_date=None):
         return {
             "articles": [{"title": "StockTwits article", "symbols": [ticker], "source": "stocktwits"}],
             "status": {"ok": True, "count": 1},
@@ -203,7 +238,18 @@ def test_fetch_telegram_uses_session_file_lock(monkeypatch, tmp_path):
             return None
 
     registry = tmp_path / "telegram_channels.json"
-    registry.write_text(json.dumps({"channels": [{"entity": "@test", "enabled": True}]}), encoding="utf-8")
+    registry.write_text(
+        json.dumps({
+            "channels": [{
+                "entity": "@test",
+                "enabled": True,
+                "verified_owner": True,
+                "reviewed_at": datetime.now(UTC).date().isoformat(),
+                "independence_group": "test-owner",
+            }]
+        }),
+        encoding="utf-8",
+    )
     session = tmp_path / "telegram.session"
     monkeypatch.setenv("TELEGRAM_API_ID", "123")
     monkeypatch.setenv("TELEGRAM_API_HASH", "hash")
@@ -271,6 +317,42 @@ def test_telegram_registry_accepts_string_channels():
 
     assert channels[0]["entity"] == "@kwusa"
     assert channels[0]["source_id"] == "telegram_kwusa"
+    assert channels[0]["enabled"] is False
+    assert channels[0]["verified_owner"] is False
+
+
+def test_telegram_channel_requires_explicit_provenance_review():
+    base = {"entity": "@test", "enabled": True, "entity_hints": []}
+
+    assert telegram_channel_selected("NVDA.US", base) is False
+    assert telegram_channel_selected(
+        "NVDA.US",
+        {
+            **base,
+            "verified_owner": True,
+            "reviewed_at": datetime.now(UTC).date().isoformat(),
+            "independence_group": "verified-owner",
+        },
+    ) is True
+
+    assert telegram_channel_selected(
+        "NVDA.US",
+        {
+            **base,
+            "verified_owner": True,
+            "reviewed_at": (datetime.now(UTC) + timedelta(days=1)).date().isoformat(),
+            "independence_group": "verified-owner",
+        },
+    ) is False
+    assert telegram_channel_selected(
+        "NVDA.US",
+        {
+            **base,
+            "verified_owner": True,
+            "reviewed_at": (datetime.now(UTC) - timedelta(days=366)).date().isoformat(),
+            "independence_group": "verified-owner",
+        },
+    ) is False
 
 
 def test_telegram_bot_failure_reason_recommends_user_session():
@@ -299,6 +381,100 @@ def test_discovery_symbol_extraction_filters_common_noise():
 
     assert set(symbols_from_article_payload(payload)) == {"NKE.US", "LLY.US", "NVDA.US"}
     assert extract_symbols_from_text("READ MORE NYSE API", include_plain_uppercase=True) == []
+    assert extract_symbols_from_text("HBM demand is rising", include_plain_uppercase=True) == []
+
+
+def test_discovery_dedupes_same_story_across_adapters():
+    articles = [
+        {
+            "date": "2026-06-14T02:00:00+00:00",
+            "title": "NVIDIA launches a new AI platform",
+            "symbols": ["NVDA.US"],
+            "source": "eodhd",
+            "trust_tier": "market_data_vendor",
+        },
+        {
+            "date": "2026-06-14T02:05:00+00:00",
+            "title": "NVIDIA launches a new AI platform",
+            "symbols": ["NVDA.US"],
+            "source": "telegram_repost",
+            "trust_tier": "messaging_channel",
+        },
+    ]
+
+    candidate = score_discovery_candidates(
+        articles,
+        as_of="2026-06-14",
+        half_life_days=2.0,
+        min_sources=1,
+        min_score=0.0,
+    )[0]
+
+    assert candidate["mention_count"] == 1
+    assert candidate["source_count"] == 1
+
+
+def test_error_redaction_removes_tokens_and_bearer_credentials():
+    message = "GET https://example.test?api_token=abc123&x=1 Authorization: Bearer secret.token"
+
+    redacted = redact_error_text(message)
+
+    assert "abc123" not in redacted
+    assert "secret.token" not in redacted
+    assert redacted.count("<redacted>") == 2
+
+
+def test_rss_without_matching_registry_feed_is_not_successful_coverage():
+    result = fetch_registry_rss("TSM.US", {"rss_sources": []}, "2026-06-01", "2026-06-14", 10)
+
+    assert result["status"]["ok"] is False
+    assert result["status"]["state"] == "not_applicable"
+
+
+def test_sec_uses_acceptance_timestamp_for_point_in_time_availability(monkeypatch):
+    def fake_fetch_json(url, *args, **kwargs):
+        if url.endswith("company_tickers.json"):
+            return {"0": {"ticker": "AAPL", "cik_str": 123, "title": "Apple Inc."}}
+        return {
+            "name": "Apple Inc.",
+            "filings": {
+                "recent": {
+                    "form": ["8-K"],
+                    "filingDate": ["2026-06-12"],
+                    "acceptanceDateTime": ["2026-06-12T17:31:22-04:00"],
+                    "accessionNumber": ["0000000123-26-000001"],
+                    "primaryDocument": ["aapl-8k.htm"],
+                    "reportDate": ["2026-06-12"],
+                }
+            },
+        }
+
+    monkeypatch.setattr(news_sources, "fetch_json", fake_fetch_json)
+
+    result = fetch_sec_submissions("AAPL.US", 1, "2026-06-12", "2026-06-12")
+    article = result["articles"][0]
+
+    assert article["date"] == "2026-06-12T21:31:22+00:00"
+    assert article["symbols"] == ["AAPL.US"]
+    assert article["symbol_provenance"] == "sec_cik"
+    assert article["provenance_verified"] is False
+    assert article["provenance_claimed"] is True
+
+    invalid_market = fetch_sec_submissions("AAPL.KO", 1, "2026-06-12", "2026-06-12")
+    assert invalid_market["articles"] == []
+    assert invalid_market["status"]["ok"] is False
+    malformed = fetch_sec_submissions("AAPL.KO.US", 1, "2026-06-12", "2026-06-12")
+    assert malformed["articles"] == []
+    assert malformed["status"]["ok"] is False
+
+
+def test_news_bundle_discloses_retrieval_and_uncertified_historical_boundary():
+    bundle = build_news_bundle("AAPL.US", sources=["none"], to_date="2026-06-14")
+
+    assert bundle["metadata"]["retrieved_at"]
+    assert bundle["metadata"]["decision_time"] == "2026-06-14T23:59:59.999999+00:00"
+    assert bundle["metadata"]["point_in_time_certified"] is False
+    assert bundle["metadata"]["historical_replay_supported"] is False
 
 
 def test_discovery_trusted_source_gate_filters_social_only_candidates():
@@ -360,7 +536,7 @@ def test_build_discovery_bundle_scores_candidates(monkeypatch):
             "status": {"ok": True, "count": 1},
         }
 
-    def fake_stocktwits(limit):
+    def fake_stocktwits(limit, from_date=None, to_date=None):
         return {
             "articles": [
                 {
@@ -444,7 +620,7 @@ def test_discovery_request_themes_reject_off_topic_candidates(monkeypatch):
             "status": {"ok": True, "count": 2},
         }
 
-    def fake_stocktwits(limit):
+    def fake_stocktwits(limit, from_date=None, to_date=None):
         return {
             "articles": [
                 {
@@ -516,7 +692,7 @@ def test_build_discovery_bundle_fetches_sources_in_parallel(monkeypatch):
         mark_started("eodhd")
         return {"articles": [], "status": {"ok": True, "count": 0}}
 
-    def fake_stocktwits(limit):
+    def fake_stocktwits(limit, from_date=None, to_date=None):
         mark_started("stocktwits")
         return {"articles": [], "status": {"ok": True, "count": 0}}
 
@@ -539,7 +715,7 @@ def test_build_discovery_bundle_isolates_source_exceptions(monkeypatch):
     def fail_eodhd(from_date, to_date, limit):
         raise RuntimeError("discovery provider exploded")
 
-    def fake_stocktwits(limit):
+    def fake_stocktwits(limit, from_date=None, to_date=None):
         return {
             "articles": [
                 {

@@ -214,7 +214,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
    - portfolio_risk_quant
    - red_team_quant
 
-4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 subagent는 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. active Codex surface나 도구 정책이 subagent 호출을 차단하면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
+4. 각 subagent는 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks를 낸다. 모든 deterministic 뉴스는 인증된 provenance envelope가 생길 때까지 monitor-only이고 `recommended_weight_impact=0`이다. 다른 `recommended_weight_impact`도 검증되지 않은 research signal일 뿐이며, 데이터 품질·레드팀·포트폴리오 제약을 방향성 점수로 합산하지 않는다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 subagent는 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. active Codex surface나 도구 정책이 subagent 호출을 차단하면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다."""
         if use_parallel
         else """3. 직렬 역할 검토 모드다. subagent 도구를 호출하지 않는다. 대신 단일 컨텍스트에서 같은 JSON evidence를 재사용해 다음 역할을 직렬로 시뮬레이션한다:
    - data_quality_quant
@@ -225,7 +225,7 @@ uv run python scripts/agent_prompt.py "{shell_request}" --print-resolution
    - portfolio_risk_quant
    - red_team_quant
 
-4. 각 역할은 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks/recommended_weight_impact를 낸다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 역할은 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. 외부 API와 웹 검색은 중복 호출하지 않는다."""
+4. 각 역할은 `PortfolioDecision.packets`, 원천 데이터 품질, 누락 데이터, `news.analysis`, `source_status`, `supplemental_source_status`, Fed/FRED evidence를 근거로 stance/confidence/risks를 낸다. 모든 deterministic 뉴스는 인증된 provenance envelope가 생길 때까지 monitor-only이고 `recommended_weight_impact=0`이다. 다른 `recommended_weight_impact`도 검증되지 않은 research signal일 뿐이며, 데이터 품질·레드팀·포트폴리오 제약을 방향성 점수로 합산하지 않는다. 구조화 필드는 감사 가능한 요약일 뿐이며, 각 역할은 출처와 불확실성을 보존하는 범위에서 자유롭게 의견, 반론, 추가 점검 필요 사항을 서술한다. 외부 API와 웹 검색은 중복 호출하지 않는다."""
     )
     if resolved_resolution.method == "discovery_request" and not ticker:
         return f"""사용자 요청: {request}
@@ -265,7 +265,7 @@ uv run python scripts/advisor.py analyze TICKER.US \\
 
 5. 이 프로젝트의 사용자는 자연어 투자/발굴 요청에 대해 project subagent 사용을 standing authorization으로 승인했다. Codex subagent 도구가 사용 가능하면 사용자가 매번 "서브에이전트 사용"이라고 말하지 않아도 data_quality_quant, macro_fed_quant, price_technical_quant, fundamental_valuation_quant, news_event_quant, portfolio_risk_quant, red_team_quant를 후보별 공유 evidence로 병렬 실행한다. 각 역할은 구조화 필드를 감사 요약으로 사용하되 출처, 반론, 불확실성을 보존해 자유롭게 의견을 쓴다. 가능한 경우 각 역할의 원문 리뷰를 `$run_dir/agent_reviews/ROLE-TICKER.md`에 남긴다. active Codex surface나 도구 정책이 차단하면 같은 역할을 직렬로 시뮬레이션하고 그 제한을 최종 답변에 명시한다.
 
-6. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 후보별 rating/action/max position/entry/invalidation/confidence를 종합한다. 추천하지 않는 후보도 왜 제외했는지 기록한다. 최종 출력에는 출처 표기, 실패한 소스의 영향, 반대 근거, 데이터 공백, `requires_human_approval=true`를 포함한다."""
+6. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 후보별 research rating/confidence를 종합한다. 현재 typed investment-policy/feasibility validator가 없으므로 모든 후보의 action은 `no_trade`, trade gate는 `NO_TRADE`, position delta와 max position은 null이어야 한다. 후보를 왜 검토 또는 제외했는지, 출처, 실패한 소스의 영향, 반대 근거, 데이터 공백, `requires_human_approval=true`를 기록한다."""
     return f"""사용자 요청: {request}
 
 목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다. 인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청하므로, 실행 가능한 로컬 workflow는 에이전트가 직접 실행하고 결과를 해석한다. 명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다.
@@ -294,12 +294,14 @@ uv run python scripts/advisor.py analyze {target} \\
   --format json > "$run_dir/advisory.json"
 ```
 
+현재 보유 비중, 매수 가능 여부, 포트폴리오 영향, 리밸런싱을 묻는 요청이면 위 명령에 `--fetch-portfolio`를 추가해 한 번만 수집한다. 일반 기업 리서치 요청에는 사전 동의 없이 개인 포트폴리오를 불필요하게 조회하지 않으며, 포트폴리오가 없으면 정확한 sizing을 차단한다.
+
 {role_step}
 
 5. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 종합한다:
-   - rating: Buy/Overweight/Hold/Underweight/Sell 중 하나
-   - action: increase/maintain/reduce/exit/avoid 중 하나
-   - max position, staged entry, stop/invalidation
+   - deterministic 결과의 `decision_status=research_only`, `action=no_trade`, null sizing을 우회하지 않는다
+   - 검증된 상장증권 슬리브·사용자 승인 목표/밴드·feasibility 입력이 없으면 `NO_TRADE`와 null position delta/max position
+   - 현재 typed investment-policy/feasibility validator가 없으므로 입력이 충분해 보여도 실행형 action, max position, entry 수량을 제시하지 않는다
    - 핵심 근거와 반대 근거
    - 데이터 공백과 신뢰도 제한
    - 출처 표기와 실패한 소스가 판단에 미치는 영향
