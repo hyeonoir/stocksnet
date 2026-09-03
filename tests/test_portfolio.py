@@ -25,19 +25,33 @@ def _mixed_portfolio() -> dict:
                     "symbol": "005930",
                     "marketCountry": "KR",
                     "currency": "KRW",
+                    "quantity": "10",
+                    "lastPrice": "100",
                     "marketValue": {"amount": "1000", "amountAfterCost": "990"},
                 },
                 {
                     "symbol": "AAPL",
                     "marketCountry": "US",
                     "currency": "USD",
+                    "quantity": "0.5",
+                    "lastPrice": "2",
                     "marketValue": {"amount": "1", "amountAfterCost": "0.99"},
                 },
             ],
         },
         "prices": [
-            {"symbol": "005930", "timestamp": "2026-09-01T15:30:00+09:00"},
-            {"symbol": "AAPL", "timestamp": "2026-09-01T16:00:00-04:00"},
+            {
+                "symbol": "005930",
+                "timestamp": "2026-09-01T15:30:00+09:00",
+                "lastPrice": "100",
+                "currency": "KRW",
+            },
+            {
+                "symbol": "AAPL",
+                "timestamp": "2026-09-01T16:00:00-04:00",
+                "lastPrice": "2",
+                "currency": "USD",
+            },
         ],
     }
 
@@ -54,7 +68,7 @@ def test_normalizes_krw_and_usd_listed_securities_sleeve():
     )
 
     assert result["analysisMetadata"]["validation"] == {"status": "PASS", "issues": []}
-    assert result["schemaVersion"] == "1.2"
+    assert result["schemaVersion"] == "1.3"
     assert result["analysisMetadata"]["valuationScope"] == "listed_securities_sleeve_only"
     assert result["analysisMetadata"]["cashIncluded"] is False
     assert result["analysisMetadata"]["scopePolicy"] == {
@@ -66,12 +80,19 @@ def test_normalizes_krw_and_usd_listed_securities_sleeve():
     }
     assert result["analysisMetadata"]["normalizer"] == {
         "name": "stocksnet.portfolio.normalize_portfolio",
-        "version": "1.2",
+        "version": "1.3",
     }
     assert result["analysisMetadata"]["referencePriceAsOf"]["AAPL"] == "2026-09-01T16:00:00-04:00"
     assert result["analysisMetadata"]["pointInTimeCertified"] is False
     assert result["totals"]["normalizedInvestedSleeve"] == {"currency": "KRW", "amount": "2000"}
     assert [holding["investedSleeveWeight"] for holding in result["normalizedHoldings"]] == ["0.5", "0.5"]
+    assert [holding["quantity"] for holding in result["normalizedHoldings"]] == ["10", "0.5"]
+    assert result["normalizedHoldings"][1]["referencePrice"] == {
+        "currency": "USD",
+        "amount": "2",
+        "asOf": "2026-09-01T16:00:00-04:00",
+        "source": "toss_prices",
+    }
     assert result["normalizedHoldings"][1]["sourceValue"]["sourceField"] == "amount"
 
 
@@ -118,6 +139,58 @@ def test_normalized_integrity_check_recomputes_totals_and_weights():
 
     assert "NORMALIZED_TOTAL_MISMATCH" in issues
     assert any(issue.startswith("NORMALIZED_WEIGHT_MISMATCH") for issue in issues)
+
+
+def test_normalized_integrity_check_revalidates_planning_fields():
+    result = normalize_portfolio(
+        _mixed_portfolio(),
+        usdkrw="1000",
+        fx_as_of="2026-09-01T20:00:00+00:00",
+        fx_source="test-fixture",
+        portfolio_as_of="2026-09-01T20:01:00+00:00",
+        retrieved_at="2026-09-01T20:02:00+00:00",
+        decision_as_of="2026-09-01T20:05:00+00:00",
+    )
+    result["normalizedHoldings"][1]["quantity"] = "not-a-number"
+    result["normalizedHoldings"][0]["referencePrice"]["asOf"] = "2099-01-01T00:00:00+00:00"
+    result["normalizedHoldings"][0]["referencePriceAsOf"] = "2099-01-01T00:00:00+00:00"
+
+    issues = normalized_portfolio_integrity_issues(result)
+
+    assert "NORMALIZED_QUANTITY_INVALID:1" in issues
+    assert "NORMALIZED_REFERENCE_PRICE_FUTURE:0" in issues
+
+
+@pytest.mark.parametrize(
+    ("missing_field", "expected_code"),
+    [
+        ("lastPrice", "REFERENCE_PRICE_REQUIRED"),
+        ("currency", "REFERENCE_PRICE_CURRENCY_REQUIRED"),
+    ],
+)
+def test_incomplete_price_record_does_not_manufacture_reference_price_provenance(
+    missing_field,
+    expected_code,
+):
+    payload = _mixed_portfolio()
+    payload["prices"][1].pop(missing_field)
+
+    result = normalize_portfolio(
+        payload,
+        usdkrw="1000",
+        fx_as_of="2026-09-01T20:00:00+00:00",
+        fx_source="test-fixture",
+        portfolio_as_of="2026-09-01T20:01:00+00:00",
+        retrieved_at="2026-09-01T20:02:00+00:00",
+        decision_as_of="2026-09-01T20:05:00+00:00",
+    )
+
+    issue_codes = {
+        issue["code"] for issue in result["analysisMetadata"]["validation"]["issues"]
+    }
+    assert result["analysisMetadata"]["validation"]["status"] == "FAIL"
+    assert expected_code in issue_codes
+    assert "referencePrice" not in result["normalizedHoldings"][1]
 
 
 def test_missing_fx_fails_closed_without_weights_or_total():
@@ -205,6 +278,7 @@ def test_output_does_not_copy_account_identifiers():
         (lambda payload: payload["holdings"]["items"][1].update(currency="EUR"), "UNSUPPORTED_CURRENCY"),
         (lambda payload: payload["holdings"]["items"][1].update(currency="KRW"), "MARKET_CURRENCY_MISMATCH"),
         (lambda payload: payload["holdings"]["items"][1].update(symbol="AAPL.US"), "HOLDING_SYMBOL_ALREADY_SUFFIXED"),
+        (lambda payload: payload["holdings"]["items"][1].update(quantity="not-a-number"), "HOLDING_QUANTITY_INVALID"),
         (lambda payload: payload["holdings"]["items"][1].update(marketValue={}), "HOLDING_VALUE_MISSING_OR_INVALID"),
         (lambda payload: payload["holdings"]["items"][1]["marketValue"].update(amount="-1"), "NEGATIVE_HOLDING_VALUE"),
         (

@@ -1,15 +1,16 @@
 # Structured Advisory Agent Architecture
 
-This project now has a read-only advisory layer inspired by TradingAgents, but
-adapted for `stocksnet` data sources and safer quant workflow boundaries.
+This project has a research and non-executable portfolio-consultation architecture inspired by TradingAgents, but adapted for `stocksnet` data sources and safer quant workflow boundaries. Single-security research and portfolio arithmetic are deliberately separate.
 
-The deterministic layer is an auditable research packet builder, not an action engine:
+The deterministic single-security layer is an auditable research packet builder, not an action engine:
 
 - No LLM calls.
 - No order placement.
 - No direct use of secrets outside the existing data CLIs.
 - Every final decision requires human approval.
-- Its top-level gate is always `decision_status=research_only`, `action=no_trade`, with null position sizing until a separately validated CIO and portfolio-policy layer clears every actionability gate.
+- Its top-level gate is always `decision_status=research_only`, `action=no_trade`, with null position sizing.
+
+The separate [scripts/rebalance.py](../scripts/rebalance.py) layer accepts a normalized portfolio and typed allocation policy only after specialist review. It can calculate a quantity-step-aligned `ADVISORY_SCENARIO`, but it has no broker client, cannot authorize execution, and always requires human approval. Research scores and `NO_TRADE` packets are never mechanically converted into quantities.
 
 ## Agent-Run Workflow
 
@@ -100,7 +101,97 @@ uv run python scripts/portfolio.py normalize \
   --decision-as-of 2026-09-02T00:35:00+09:00
 ```
 
-The normalizer fails closed when market identity/currency is invalid, a pre-cost `marketValue.amount` is missing, an observation time is missing or future, payload retrieval exceeds five minutes, the portfolio/retrieval snapshot is more than fifteen minutes before the decision, FX differs from the portfolio snapshot by more than two minutes, a reference price is more than two minutes after the snapshot, or a reference price is over four days old. Reference prices are not asserted to be the prices used to create the broker market values. Its output can be passed back through `--portfolio-json`; the advisory layer does not trust a caller-supplied `PASS` label and recomputes ticker, timestamp, source-field, currency/FX, total, source-total, and weight invariants before displaying an observed weight. This is structural integrity validation, not authenticated provenance. The advisory layer reports only research-only listed-securities sleeve arithmetic while keeping `sizing_blocked=true`, `cashIncluded=false`, and `pointInTimeCertified=false`. Cash, external assets or liabilities, taxes, and transaction costs are explicitly outside the operator's current small-portfolio mandate rather than missing prerequisites. Exact sizing remains blocked until authenticated valuation provenance, user-approved targets/bands/limits, materially relevant ETF look-through, and a typed feasibility validator exist.
+The normalizer fails closed when market identity/currency is invalid, a pre-cost `marketValue.amount` is missing, an observation time is missing or future, payload retrieval exceeds five minutes, the portfolio/retrieval snapshot is more than fifteen minutes before the decision, FX differs from the portfolio snapshot by more than two minutes, a reference price is more than two minutes after the snapshot, or a reference price is over four days old. Schema v1.3 preserves each supplied holding quantity and a complete `/prices` reference price with amount, currency, timestamp, and source; it does not infer a missing quote amount or currency from a different holding observation. Reference prices are not asserted to be the prices used to create the broker market values. A supplied `PASS` label is never trusted: downstream code recomputes ticker, quantity, timestamp, source-field, reference-price, currency/FX, total, source-total, and weight invariants. This is structural integrity validation, not authenticated provenance, so `cashIncluded=false` and `pointInTimeCertified=false` remain accurate. Cash, external assets or liabilities, taxes, and transaction costs are explicitly outside the operator's current small-portfolio mandate rather than missing prerequisites.
+
+## Portfolio Rebalancing Consultation
+
+An ordinary request such as `포트폴리오 리밸런싱해줘. 뭘 몇 주 사고팔면 돼?` or `What should I buy and sell in my portfolio, and how many shares?` routes to `$stocksnet-portfolio-oversight` in `rebalance-consult` mode. The operator does not need to know the skill name, mode, JSON schema, or commands.
+
+The route is:
+
+1. Retrieve an initial portfolio snapshot for research context, normalize the full listed-securities sleeve, and collect security research evidence once.
+2. In Stage 1, share the sanitized evidence with data-quality, macro, technical, fundamental, and news/event specialists. At the same time, have `portfolio_risk_quant` review current exposure and `red_team_quant` challenge the research conclusions before targets exist. Preserve every `scripts/advisor.py` packet as `research_only / NO_TRADE` with null sizing.
+3. Have `portfolio_cio_quant` create a complete, versioned typed-policy draft. Prefer stored or user-supplied constraints; otherwise use a disclosed per-run `agent_assumption` with long horizon, medium risk, diversification-first, KRW base currency, and self-financing inside the sleeve. An assumption is not saved or described as user-approved.
+4. In Stage 2, give the exact same allocation-semantic revision to `portfolio_risk_quant` and `red_team_quant`. Each returns `ACCEPT`, `REVISE`, or `BLOCK`; both must accept the same revision. A changed target, band, cap, quantity step, exclusion, or required tolerance creates a new revision and restarts both reviews. A CIO-modified user policy becomes `agent_assumption` unless the user approves the changed values. `BLOCK` or a hard data-quality `FAIL` ends with `RECOMMENDATION_NOT_GENERATED` and no calculator call.
+5. Verify real instrument identity upstream, especially for positive additions, and retain separate sourced and timestamped evidence. Caller booleans or labels are not proof, and identity evidence is not part of policy approval.
+6. Immediately before quantity calculation, refresh and re-normalize holdings, reference prices, and FX. Specialist review can exceed the normalizer's fifteen-minute decision window, so the earlier research snapshot must not be reused blindly for planning. Only `decisionAsOf` is late-bound to the final planning snapshot; changing another policy field reopens Stage 2.
+7. Run `scripts/rebalance.py plan` only with the accepted revision and present quantities only when deterministic validation passes.
+
+The typed policy schema is v1.0. Targets are fractional weights and must sum to one. Every current holding must be represented, including an explicit zero target when removal is proposed. `selfFinancing` must be the JSON Boolean `true`; `maxResidualWeight` and `maxTargetDeviationWeight` are required decimal strings. Optional positive decimal-string `quantityStep` defaults to `"1"`; when supplied it must satisfy the engine's disclosed precision, scale, exponent, and `0.000001`–`1000000` bounds. Use a smaller step only when the instrument and account support it. An explicit zero target may liquidate an existing fractional remainder exactly. This example is illustrative; its numeric targets are not project defaults:
+
+```json
+{
+  "schemaVersion": "1.0",
+  "source": "agent_assumption",
+  "decisionAsOf": "2026-09-04T16:05:00+09:00",
+  "baseCurrency": "KRW",
+  "selfFinancing": true,
+  "constraints": {
+    "singlePositionMaxWeight": "0.60",
+    "maxResidualWeight": "0.03",
+    "maxTargetDeviationWeight": "0.03",
+    "maxReferencePriceAgeSeconds": 345600
+  },
+  "targets": [
+    {"ticker": "005930.KO", "targetWeight": "0.50", "minWeight": "0.45", "maxWeight": "0.55", "quantityStep": "1"},
+    {"ticker": "AAPL.US", "targetWeight": "0.50", "minWeight": "0.45", "maxWeight": "0.55", "quantityStep": "1"}
+  ]
+}
+```
+
+A positive proposed addition also needs a separate identity-evidence document. It is deliberately not embedded in the policy:
+
+```json
+{
+  "schemaVersion": "1.0",
+  "instrumentIdentities": [
+    {
+      "canonicalTicker": "AAPL.US",
+      "nativeSymbol": "AAPL",
+      "marketCountry": "US",
+      "exchange": "NASDAQ",
+      "securityType": "common_stock",
+      "sourceKind": "market_data_provider",
+      "provider": "provider-name",
+      "evidenceReference": "provider-record-reference",
+      "observedAt": "2026-09-04T16:04:00+09:00",
+      "retrievedAt": "2026-09-04T16:04:30+09:00"
+    }
+  ]
+}
+```
+
+The engine accepts only the documented identity fields and rejects caller self-attestation such as `verified`, `authenticated`, `isVerified`, or `verificationStatus`. Structural acceptance records the observation; it does not authenticate the provider or prove real-world identity.
+
+Run the deterministic calculator only from local, ignored artifacts. If a raw Toss payload is redirected first, set an owner-only umask before creating the run directory or files:
+
+```bash
+umask 077
+run_dir="data/advisory-runs/example-rebalance"
+mkdir -p "$run_dir"
+uv run python scripts/toss_invest.py --format json portfolio --with-market-data > "$run_dir/portfolio.raw.json"
+uv run python scripts/rebalance.py plan \
+  --portfolio-json "$run_dir/portfolio.normalized.json" \
+  --policy-json "$run_dir/policy.json" \
+  --instrument-identities-json "$run_dir/instrument-identities.json" \
+  --output "$run_dir/scenario.json"
+```
+
+Use `--reference-prices-json "$run_dir/reference-prices.json"` when the final normalized portfolio does not contain a synchronized price for every current and proposed security. Supplemental records accept `ticker`, positive `amount`, market `currency`, timezone-aware `asOf`, and nonempty `source`.
+
+`--instrument-identities-json` is required for positive additions not already present in the structurally validated broker portfolio and is unnecessary for existing holdings. Identity rows outside the policy targets or with mismatched fields fail closed.
+
+The result statuses have narrow meanings:
+
+- `ADVISORY_SCENARIO`: validation passed and at least one positive or negative quantity-step-aligned delta is nonzero.
+- `NO_ACTION`: validation passed and every row is a genuine `HOLD` with zero delta.
+- `RECOMMENDATION_NOT_GENERATED`: validation failed; quantities are null and must never be rendered as zero.
+
+A successful result derives its planning NAV, current weights, and projected values from quantity times the current base-currency reference price. The normalized broker values and weights remain separate observed fields; a mismatch within one percent is disclosed as a warning and a larger mismatch blocks the scenario. Price age is measured at policy `decisionAsOf`; FX is separately limited to 900 seconds at that decision and synchronized within 120 seconds of the portfolio snapshot. Post-rounding residual and per-target deviations must remain inside their required policy tolerances.
+
+Every status carries a standalone `planning_snapshot` with portfolio, retrieval, decision, FX, and reference-price observations plus `point_in_time_certified=false`. Successful rows are marked validated for that scenario; blocked observations are never mislabeled as validated. The result separates approved/assumed fields and per-field provenance in `policy_constraints` from fixed implementation bounds in `engine_safety_limits`, and records that identity assurance is structural consistency rather than provider authentication. It always carries `execution_authorized=false`, `orders_submitted=false`, `requires_human_approval=true`, and `non_executable=true`. It is not an order ticket and must not be supplemented with broker payloads, limit prices, time-in-force, or submission instructions. File output uses an owner-only temporary file and atomic replacement.
+
+Ancillary evidence should degrade selectively. A supplemental-news 429 or sparse social coverage reduces confidence rather than forcing a global stop. When material ETF look-through is unavailable, freeze or avoid increasing that ETF and known overlapping exposure, disclose the limitation, and continue with verifiable allocations. Stop only when a required portfolio constraint cannot be validated.
 
 ## Codex Subagents And Role Review
 
@@ -159,7 +250,8 @@ For auditability, save run artifacts under `data/advisory-runs/`. A discovery re
 - News and sentiment can inform catalyst risk but should not dominate sizing; duplicate pressure, article coverage, and sentiment availability cap confidence.
 - Portfolio risk can override single-name conviction.
 - Red-team objections reduce confidence and may force `Hold` or `avoid`.
-- The current project never emits a trade action. A future conditional-action layer requires a typed listed-securities allocation policy and deterministic feasibility validator plus independent testing; until then, the human makes any decision outside this system.
-- Final output is advisory only; orders remain outside this layer.
+- Single-security research never emits a trade action or sizing. The separate rebalancing layer may emit positive or negative quantity-step-aligned adjustments only after typed policy and feasibility validation; these remain a non-executable advisory scenario.
+- Failed or absent quantity fields remain null. Zero is reserved for a validated `HOLD` row.
+- Final output is advisory only; orders, order staging/export, and autonomous execution remain outside every layer.
 
 The full audit and operating cadence are documented in [financial-agent-audit.md](financial-agent-audit.md).

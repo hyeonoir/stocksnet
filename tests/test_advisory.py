@@ -318,20 +318,34 @@ def test_normalized_listed_securities_scope_is_read_but_policy_sizing_stays_bloc
                     "symbol": "005930",
                     "marketCountry": "KR",
                     "currency": "KRW",
+                    "quantity": "10",
+                    "lastPrice": "100",
                     "marketValue": {"amount": "1000", "amountAfterCost": "990"},
                 },
                 {
                     "symbol": "AAPL",
                     "marketCountry": "US",
                     "currency": "USD",
+                    "quantity": "0.5",
+                    "lastPrice": "2",
                     "marketValue": {"amount": "1", "amountAfterCost": "0.99"},
                 },
             ],
         }
     }
     raw_portfolio["prices"] = [
-        {"symbol": "005930", "timestamp": "2026-09-01T15:30:00+09:00"},
-        {"symbol": "AAPL", "timestamp": "2026-09-01T16:00:00-04:00"},
+        {
+            "symbol": "005930",
+            "lastPrice": "100",
+            "currency": "KRW",
+            "timestamp": "2026-09-01T15:30:00+09:00",
+        },
+        {
+            "symbol": "AAPL",
+            "lastPrice": "2",
+            "currency": "USD",
+            "timestamp": "2026-09-01T16:00:00-04:00",
+        },
     ]
     normalized = normalize_portfolio(
         raw_portfolio,

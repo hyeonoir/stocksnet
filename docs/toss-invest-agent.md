@@ -8,7 +8,16 @@ uv run python scripts/toss_invest.py --format json <command>
 
 Use JSON output for agent workflows. The CLI reads credentials from the project `.env`:
 
-Redirect private portfolio JSON to an ignored local artifact instead of exposing it in a chat or terminal transcript. HTTP error handling suppresses response bodies and ambiguous-account identifiers; only status, safe rate-limit/request headers, and an API error code may be logged.
+Redirect private portfolio JSON to an ignored local artifact instead of exposing it in a chat or terminal transcript. Because `toss_invest.py` currently prints JSON rather than accepting an output path, set an owner-only umask before shell redirection:
+
+```bash
+umask 077
+run_dir="data/advisory-runs/example-rebalance"
+mkdir -p "$run_dir"
+uv run python scripts/toss_invest.py --format json portfolio --with-market-data > "$run_dir/portfolio.raw.json"
+```
+
+HTTP error handling suppresses response bodies and ambiguous-account identifiers; only status, safe rate-limit/request headers, and an API error code may be logged.
 
 ```dotenv
 TOSS_API_KEY=...
@@ -83,7 +92,7 @@ jq '.components.schemas.StockInfo' .cache/toss-openapi/openapi.json
 jq '.components.schemas.StockWarning' .cache/toss-openapi/openapi.json
 ```
 
-5. Update [scripts/toss_invest.py](../scripts/toss_invest.py) only where the current OpenAPI requires it. Keep the CLI read-only unless the user explicitly asks for order support. Prefer `raw-get` for newly added read-only GET endpoints before adding a dedicated subcommand.
+5. Update [scripts/toss_invest.py](../scripts/toss_invest.py) only where the current OpenAPI requires it. Keep the CLI read-only; order support is outside this repository even when a user requests a portfolio adjustment. Prefer `raw-get` for newly added read-only GET endpoints before adding a dedicated subcommand.
 
 6. Update this guide when command names, required parameters, response shapes, rate-limit behavior, or error handling change. Do not copy large OpenAPI fragments into this file; keep stable operational instructions and point to the official JSON for exact schemas.
 
@@ -109,6 +118,13 @@ uv run python scripts/toss_invest.py --format json portfolio --with-market-data 
 - Do not run token issuance in separate custom scripts. Use this CLI so file locking and invalid-token retry behavior are preserved.
 - Be conservative with polling. Stock info changes slowly; prefer caching within an advisory run. Market data can be fresher but still must respect rate-limit headers.
 - Keep investment advisory logic separate from API transport. The CLI should fetch and normalize data; portfolio interpretation should live in separate modules or prompts.
+- A supplemental endpoint failure or 429 is a data-quality limit, not proof that no warning or event exists. Preserve the failure for specialist review and avoid duplicate refetching.
+
+## Rebalancing data handoff
+
+For a `rebalance-consult` run, this CLI supplies read-only holdings and market-data input; it never creates a broker order. Normalize the raw payload with `scripts/portfolio.py` schema v1.3 so each usable holding preserves quantity and a complete `/prices` reference price with amount, currency, timestamp, and source. Missing quote fields are not inferred from a separate holding observation. `scripts/advisor.py` remains single-security research-only, while only `scripts/rebalance.py plan` may calculate non-executable, quantity-step-aligned adjustments from a Stage-2-accepted typed policy. Policy v1.0 requires explicit `selfFinancing=true` and decimal-string `maxResidualWeight` plus `maxTargetDeviationWeight`. The calculator recomputes planning values from quantity times the base-currency reference price and preserves broker-normalized values separately. Policy `quantityStep` defaults to one share; when supplied it must be a bounded decimal string, and a smaller step requires confirmed instrument/account support. Positive additions also require a separate strict-schema `--instrument-identities-json` observation; structural acceptance does not authenticate its provider or listing.
+
+Research evidence can be collected before specialist review. Stage 1 reviews current exposure and research conclusions before the CIO creates a versioned policy draft; Stage 2 requires both portfolio-risk and red-team acceptance of the same allocation-semantic revision. Immediately before the deterministic plan, fetch the portfolio again and re-normalize holdings, prices, and FX: a long review can exceed the normalizer's fifteen-minute decision window. Late-bind only the refreshed planning snapshot's `decisionAsOf`; another policy change repeats Stage 2. Save raw, normalized, policy, identity, and scenario artifacts only under an ignored owner-only directory initialized with `umask 077`.
 
 ## Agent recipes
 
@@ -276,4 +292,4 @@ the current machine's public IP is not registered in the Toss Securities Open AP
 
 ## Safety boundary
 
-This local CLI intentionally exposes only read-only GET workflows plus token issuance. It does not create, modify, or cancel orders. If order support is added later, separate it behind explicit confirmation flags and never call order endpoints from autonomous agent loops.
+This local CLI intentionally exposes only read-only GET workflows plus token issuance. It does not create, stage, export, modify, or cancel orders. Broker order support is outside this repository and must never be inferred from an advisory or rebalancing request.

@@ -62,7 +62,7 @@ def normalized_portfolio_integrity_issues(payload: dict[str, Any]) -> list[str]:
     scope_policy = metadata.get("scopePolicy") if isinstance(metadata.get("scopePolicy"), dict) else {}
     normalizer = metadata.get("normalizer") if isinstance(metadata.get("normalizer"), dict) else {}
     validation = metadata.get("validation") if isinstance(metadata.get("validation"), dict) else {}
-    if payload.get("schemaVersion") != "1.2":
+    if payload.get("schemaVersion") != "1.3":
         issues.append("SCHEMA_VERSION_MISMATCH")
     if metadata.get("baseCurrency") != "KRW" or metadata.get("valueCurrency") != "KRW":
         issues.append("VALUE_CURRENCY_MISMATCH")
@@ -80,7 +80,7 @@ def normalized_portfolio_integrity_issues(payload: dict[str, Any]) -> list[str]:
         "transactionCosts": "out_of_scope",
     }:
         issues.append("SCOPE_POLICY_MISMATCH")
-    if normalizer != {"name": "stocksnet.portfolio.normalize_portfolio", "version": "1.2"}:
+    if normalizer != {"name": "stocksnet.portfolio.normalize_portfolio", "version": "1.3"}:
         issues.append("NORMALIZER_IDENTITY_MISMATCH")
     if validation.get("status") != "PASS" or validation.get("issues") != []:
         issues.append("NORMALIZER_VALIDATION_NOT_PASS")
@@ -142,6 +142,7 @@ def normalized_portfolio_integrity_issues(payload: dict[str, Any]) -> list[str]:
         source_currency = str(source_value.get("currency") or "").strip().upper()
         source_amount = _decimal(source_value.get("amount"))
         normalized_amount = _decimal(normalized_value.get("amount"))
+        quantity = _decimal(holding.get("quantity"))
         weight = _decimal(holding.get("investedSleeveWeight"))
         expected_currency = "USD" if market_country == "US" else "KRW" if market_country == "KR" else ""
         if source_value.get("sourceField") != "amount" or source_currency != expected_currency:
@@ -151,6 +152,32 @@ def normalized_portfolio_integrity_issues(payload: dict[str, Any]) -> list[str]:
             continue
         if normalized_value.get("currency") != "KRW":
             issues.append(f"NORMALIZED_HOLDING_CURRENCY_INVALID:{index}")
+        if holding.get("quantity") is not None and (quantity is None or quantity < 0):
+            issues.append(f"NORMALIZED_QUANTITY_INVALID:{index}")
+        reference_price = holding.get("referencePrice")
+        if reference_price is not None:
+            if not isinstance(reference_price, dict):
+                issues.append(f"NORMALIZED_REFERENCE_PRICE_INVALID:{index}")
+            else:
+                reference_amount = _decimal(reference_price.get("amount"))
+                reference_as_of = reference_price.get("asOf")
+                if reference_amount is None or reference_amount <= 0:
+                    issues.append(f"NORMALIZED_REFERENCE_PRICE_INVALID:{index}")
+                if reference_price.get("currency") != expected_currency:
+                    issues.append(f"NORMALIZED_REFERENCE_PRICE_CURRENCY_INVALID:{index}")
+                if not str(reference_price.get("source") or "").strip():
+                    issues.append(f"NORMALIZED_REFERENCE_PRICE_SOURCE_INVALID:{index}")
+                reference_dt = _aware_datetime(reference_as_of)
+                if reference_dt is None or reference_as_of != holding.get("referencePriceAsOf"):
+                    issues.append(f"NORMALIZED_REFERENCE_PRICE_TIMESTAMP_INVALID:{index}")
+                elif decision_dt is not None and reference_dt > decision_dt:
+                    issues.append(f"NORMALIZED_REFERENCE_PRICE_FUTURE:{index}")
+                elif portfolio_dt is not None:
+                    relative_age = (portfolio_dt - reference_dt).total_seconds()
+                    if relative_age < -MAX_VALUATION_SYNC_SKEW_SECONDS:
+                        issues.append(f"NORMALIZED_REFERENCE_PRICE_AFTER_PORTFOLIO:{index}")
+                    elif relative_age > MAX_REFERENCE_PRICE_AGE_SECONDS:
+                        issues.append(f"NORMALIZED_REFERENCE_PRICE_STALE:{index}")
         expected_amount = source_amount if source_currency == "KRW" else source_amount * fx_rate if fx_rate else None
         if expected_amount is None or normalized_amount != expected_amount:
             issues.append(f"NORMALIZED_HOLDING_AMOUNT_MISMATCH:{index}")
@@ -375,7 +402,7 @@ def normalize_portfolio(
             "message": "holdings.items must be an array.",
         })
 
-    price_as_of_by_symbol: dict[str, str] = {}
+    price_by_symbol: dict[str, dict[str, Any]] = {}
     prices = payload.get("prices")
     if isinstance(prices, dict):
         prices = prices.get("items", prices.get("result"))
@@ -384,9 +411,8 @@ def normalize_portfolio(
             if not isinstance(price, dict):
                 continue
             symbol = price.get("symbol")
-            timestamp = price.get("timestamp") or price.get("asOf") or price.get("as_of")
-            if isinstance(symbol, str) and isinstance(timestamp, str):
-                price_as_of_by_symbol[symbol.strip().upper()] = timestamp
+            if isinstance(symbol, str):
+                price_by_symbol[symbol.strip().upper()] = price
 
     normalized_holdings: list[dict[str, Any]] = []
     calculated_by_currency: dict[str, Decimal] = {}
@@ -444,7 +470,12 @@ def normalize_portfolio(
                     "message": f"Duplicate holding identity {market_country}:{symbol} must be aggregated upstream.",
                 })
             seen_instruments.add(instrument_key)
-        price_as_of = price_as_of_by_symbol.get(symbol or "")
+        price_record = price_by_symbol.get(symbol or "", {})
+        price_as_of = (
+            price_record.get("timestamp") or price_record.get("asOf") or price_record.get("as_of")
+            if isinstance(price_record, dict)
+            else None
+        )
         price_dt = _aware_datetime(price_as_of)
         if price_dt is None:
             issues.append({
@@ -501,6 +532,51 @@ def normalize_portfolio(
         if currency == "USD":
             usd_present = True
 
+        quantity = _decimal(item.get("quantity"))
+        if item.get("quantity") is not None and (quantity is None or quantity < 0):
+            issues.append({
+                "code": "HOLDING_QUANTITY_INVALID",
+                "path": f"{path}.quantity",
+                "message": "Holding quantity must be a finite non-negative number when supplied.",
+            })
+            quantity = None
+
+        raw_reference_price = price_record.get("lastPrice") if isinstance(price_record, dict) else None
+        raw_reference_currency = price_record.get("currency") if isinstance(price_record, dict) else None
+        reference_price = _decimal(raw_reference_price)
+        reference_currency = (
+            raw_reference_currency.strip().upper()
+            if isinstance(raw_reference_currency, str)
+            else ""
+        )
+        if raw_reference_price is None:
+            issues.append({
+                "code": "REFERENCE_PRICE_REQUIRED",
+                "path": f"{path}.referencePrice.amount",
+                "message": "A matching /prices record with lastPrice is required for planning provenance.",
+            })
+        elif reference_price is None or reference_price <= 0:
+            issues.append({
+                "code": "REFERENCE_PRICE_INVALID",
+                "path": f"{path}.referencePrice.amount",
+                "message": "A supplied reference price must be a finite positive number.",
+            })
+            reference_price = None
+        if not reference_currency:
+            issues.append({
+                "code": "REFERENCE_PRICE_CURRENCY_REQUIRED",
+                "path": f"{path}.referencePrice.currency",
+                "message": "A matching /prices record with an explicit currency is required.",
+            })
+            reference_price = None
+        elif reference_price is not None and reference_currency != currency:
+            issues.append({
+                "code": "REFERENCE_PRICE_CURRENCY_MISMATCH",
+                "path": f"{path}.referencePrice.currency",
+                "message": "Reference-price currency must match the holding currency.",
+            })
+            reference_price = None
+
         amount, source_field = _market_value(item.get("marketValue"))
         if amount is None:
             issues.append({
@@ -536,10 +612,18 @@ def normalize_portfolio(
                 "currency": base_currency,
                 "amount": _decimal_text(normalized_amount) if normalized_amount is not None else None,
             },
+            "quantity": _decimal_text(quantity) if quantity is not None else None,
             "investedSleeveWeight": None,
         }
         if price_as_of:
             holding_output["referencePriceAsOf"] = price_as_of
+        if reference_price is not None and price_as_of:
+            holding_output["referencePrice"] = {
+                "currency": reference_currency,
+                "amount": _decimal_text(reference_price),
+                "asOf": price_as_of,
+                "source": "toss_prices",
+            }
         normalized_holdings.append(holding_output)
         if amount is not None and amount >= 0 and currency in SUPPORTED_CURRENCIES:
             calculated_by_currency[currency] = calculated_by_currency.get(currency, Decimal(0)) + amount
@@ -674,7 +758,7 @@ def normalize_portfolio(
         "decisionUse": "research_only_listed_securities_sleeve_arithmetic",
         "normalizer": {
             "name": "stocksnet.portfolio.normalize_portfolio",
-            "version": "1.2",
+            "version": "1.3",
         },
         "marketValueTimestampBasis": "operator_supplied_portfolio_as_of",
         "referencePricesUsedForValuation": False,
@@ -693,11 +777,18 @@ def normalize_portfolio(
         },
         "validation": {"status": validation_status, "issues": issues},
     }
+    price_as_of_by_symbol = {
+        symbol: timestamp
+        for symbol, price in price_by_symbol.items()
+        if isinstance(price, dict)
+        for timestamp in [price.get("timestamp") or price.get("asOf") or price.get("as_of")]
+        if isinstance(timestamp, str)
+    }
     if price_as_of_by_symbol:
         metadata["referencePriceAsOf"] = dict(sorted(price_as_of_by_symbol.items()))
 
     return {
-        "schemaVersion": "1.2",
+        "schemaVersion": "1.3",
         "analysisMetadata": metadata,
         "normalizedHoldings": normalized_holdings,
         "totals": {

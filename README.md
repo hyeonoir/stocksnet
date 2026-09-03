@@ -14,20 +14,30 @@ uv run python scripts/setup_codex_agents.py --smoke
 
 `scripts/setup_codex_agents.py`는 `.codex/agents/`의 프로젝트 subagent 정의, `.agents/skills/`의 레포 스킬, 자연어 프롬프트 진입점을 검증합니다. API 키 작성, 데이터 공급자 권한, 토스 Open API IP 허용 목록 같은 운영 설정은 자동으로 변경하지 않습니다.
 
-포트폴리오 감시·드리프트·분기 검토에는 레포에 포함된 `$stocksnet-portfolio-oversight` 스킬을 사용합니다. 이 스킬은 감시 빈도와 리밸런싱 판단 빈도를 분리하며 주문을 실행하지 않습니다.
+포트폴리오 감시·드리프트·분기 검토와 리밸런싱 상담에는 레포에 포함된 `$stocksnet-portfolio-oversight` 스킬을 사용합니다. 이 스킬은 평범한 자연어 요청도 적절한 모드로 연결하고, 감시 빈도와 리밸런싱 판단 빈도를 분리합니다. 검증된 매수·매도 수량은 인간 검토용 시나리오일 뿐이며 주문을 만들거나 실행하지 않습니다.
 
 ## 레포 포트폴리오 스킬
 
 스킬의 기준 파일은 `.agents/skills/stocksnet-portfolio-oversight/SKILL.md`입니다. Codex에서 `$stocksnet-portfolio-oversight`를 명시하거나 `/skills`에서 선택할 수 있고, 자연어 요청이 설명과 일치하면 암묵적으로도 선택될 수 있습니다. 새 clone에서도 레포 안의 스킬이 함께 제공됩니다. 목록에 즉시 보이지 않으면 Codex를 다시 시작하세요.
 
 ```text
+내 포트폴리오 리밸런싱해줘. 뭘 몇 주 사고팔면 돼?
+포트폴리오 추천해줘. 매수·매도 수량만 간단히 알려줘.
+Please rebalance my portfolio and tell me what to buy, sell, and how many shares.
+
+리밸런싱이 무엇이고 얼마나 자주 점검하면 좋을까요?
+I want monthly rebalancing for my portfolio.
+Schedule monthly read-only portfolio monitoring.
+
 $stocksnet-portfolio-oversight daily-monitor로 상장증권 슬리브의 예외만 점검해 주세요.
 $stocksnet-portfolio-oversight monthly-drift로 현재 비중과 승인된 목표 밴드를 비교해 주세요.
 $stocksnet-portfolio-oversight quarterly-review로 전체 전문 에이전트 검토를 실행해 주세요.
 $stocksnet-portfolio-oversight event-review로 NVDA 실적 발표 영향을 점검해 주세요.
 ```
 
-현재 분석 범위는 사용자가 제공한 상장증권 슬리브입니다. 현금, 외부 자산·부채, 세금, 거래비용은 현 소규모 포트폴리오 범위에서 제외합니다. 다만 혼합통화 FX와 시각, 최신 보유내역, 그리고 정확한 비중 변경을 위한 사용자 승인 목표·밴드·한도는 여전히 필요합니다.
+처음 세 조정 요청은 모드명이나 정책 스키마를 쓰지 않아도 자동으로 `rebalance-consult`에 연결됩니다. `I want monthly rebalancing...`도 이번 한 번의 상담 의도이며 자동화 생성 요청이 아닙니다. 개념·주기 질문은 계좌를 조회하지 않고 설명만 하고, 마지막처럼 `Schedule`, `automatically`, `remind me` 등을 긍정적으로 명시한 경우에만 읽기 전용 반복 점검 경로를 사용합니다. 저장되거나 사용자가 제공한 정책이 없으면 장기·중위험·분산 우선·self-financing이라는 기본값으로 이번 상담에만 유효한 `agent_assumption` 정책을 만들고 모든 목표와 한도를 공개합니다. 이 가정은 사용자 승인 정책으로 저장되지 않습니다.
+
+현재 분석 범위는 사용자가 제공한 상장증권 슬리브입니다. 현금, 외부 자산·부채, 세금, 거래비용은 현 소규모 포트폴리오 범위에서 제외합니다. 정확한 수량 계산에는 검증된 최신 보유수량, 출처와 시각이 있는 참조가격, 혼합통화 FX, 완전한 typed policy가 필요합니다. 입력 검증에 실패하면 `0주`가 아니라 `수량 미산출 / RECOMMENDATION_NOT_GENERATED`를 반환합니다.
 
 프로젝트 루트의 `.env`에는 필요한 데이터 소스 키를 채웁니다.
 
@@ -172,7 +182,28 @@ uv run python scripts/portfolio.py normalize \
   --output data/portfolio-normalized.json
 ```
 
-모든 보유종목은 `marketCountry`와 통화 조합으로 식별되어야 합니다. 거래비용을 현재 범위에서 제외하기 위해 정규화기는 `marketValue.amount`만 사용하고 `amountAfterCost`만 있는 입력은 실패 처리합니다. 포트폴리오·로컬 회수·참조 가격·FX·의사결정 시각은 고정된 동기성 한계를 통과해야 합니다. 참조 가격은 보유액 산출에 사용됐다고 가정하지 않으며, 결과는 `pointInTimeCertified=false`인 상장증권 슬리브 산술값입니다. 현금·외부 계좌는 사용자 지정 범위 밖이므로 자동 추정하지 않습니다. 정확한 목표비중 변경이나 수량은 사용자 승인 목표·밴드와 검증된 feasibility 계층이 생기기 전까지 산출하지 않습니다. 출력 파일은 `0600`으로 저장됩니다.
+모든 보유종목은 `marketCountry`와 통화 조합으로 식별되어야 합니다. 거래비용을 현재 범위에서 제외하기 위해 정규화기는 `marketValue.amount`만 사용하고 `amountAfterCost`만 있는 입력은 실패 처리합니다. 포트폴리오·로컬 회수·참조가격·FX·의사결정 시각은 고정된 동기성 한계를 통과해야 합니다. v1.3 정규화 결과는 보유수량과 출처·통화·시각이 붙은 완전한 `/prices` 참조가격을 보존하며, 누락된 가격이나 통화를 보유내역에서 추정해 채우지 않습니다. 참조가격이 브로커 보유액 산출에 사용됐다고 주장하지 않으며 `pointInTimeCertified=false`입니다. 현금·외부 계좌는 사용자 지정 범위 밖이므로 자동 추정하지 않습니다. 출력 파일은 `0600`으로 저장됩니다.
+
+### 포트폴리오 리밸런싱 상담
+
+평범한 포트폴리오 조정 요청은 단일종목 리서치와 분리된 `rebalance-consult` 흐름을 사용합니다. `scripts/advisor.py`의 종목별 결과는 계속 `research_only / NO_TRADE`와 null sizing을 유지합니다. Stage 1에서 공유 증거와 현재 노출을 검토한 뒤 CIO가 버전이 붙은 완전한 목표·한도 초안을 만들고, Stage 2에서 `portfolio_risk_quant`와 `red_team_quant`가 같은 초안을 각각 `ACCEPT`, `REVISE`, 또는 `BLOCK`합니다. 두 역할이 같은 revision을 승인한 경우에만 별도 결정론적 계산기가 종목별 수량 단위에 맞춘 조정량·self-financing·초과매도·반올림 잔여·목표 편차를 검증합니다. 숫자나 배분 의미가 바뀌면 두 역할의 검토를 다시 받아야 합니다.
+
+전문 검토가 15분의 정규화 decision window보다 오래 걸릴 수 있으므로, 리서치 증거는 먼저 수집해도 되지만 최종 계산 직전에는 보유내역·가격·FX를 다시 가져와 v1.3으로 정규화해야 합니다. 그 최종 planning snapshot과 같은 의사결정 시각을 policy에 사용합니다. 재현 가능한 내부 CLI는 다음과 같습니다.
+
+```bash
+uv run python scripts/rebalance.py plan \
+  --portfolio-json data/advisory-runs/example-rebalance/portfolio.normalized.json \
+  --policy-json data/advisory-runs/example-rebalance/policy.json \
+  --output data/advisory-runs/example-rebalance/scenario.json
+```
+
+신규 후보의 동기화된 가격이 정규화 포트폴리오에 없으면 `--reference-prices-json data/advisory-runs/example-rebalance/reference-prices.json`을 추가합니다. 신규 편입에는 별도로 확인한 종목 식별 관찰을 `--instrument-identities-json data/advisory-runs/example-rebalance/instrument-identities.json`으로 전달합니다. 이 파일은 정책 승인의 일부가 아니며, 계산기의 구조 검사는 데이터 공급자나 실제 상장 종목을 인증한다는 뜻이 아닙니다.
+
+정책 v1.0은 `source`가 `user_approved` 또는 `agent_assumption`이어야 하고, timezone-aware `decisionAsOf`, `baseCurrency=KRW`, 명시적 `selfFinancing=true`, 합계가 1인 `targets`, 필수 decimal-string `maxResidualWeight`와 `maxTargetDeviationWeight`, 선택적인 단일종목 상한과 가격 최대 나이를 포함합니다. 각 target의 `quantityStep`은 기본값이 `"1"`이며, 제공할 때는 엔진이 공개하는 정밀도·스케일·지수와 `0.000001`–`1000000` 범위를 만족하는 decimal string이어야 합니다. 해당 종목과 계좌가 소수점 수량을 지원한다는 근거가 있을 때만 더 작은 값을 사용합니다. 목표가 0이면 현재 소수점 잔량 전체를 정확히 정리하는 시나리오도 표현할 수 있습니다. 상세 스키마와 예시는 [docs/advisory-agent-architecture.md](docs/advisory-agent-architecture.md)를 참고하세요.
+
+계산기는 최신 참조가격과 환율로 `수량 × 기준가격` 계획 NAV와 비중을 다시 계산하고, 브로커 스냅샷의 정규화 평가액은 비교용으로 따로 보존합니다. 가격 차이가 1% 이내면 경고하고 계획가격 기준으로 일관되게 계산하며, 그보다 크면 중단합니다. 가격 나이는 정책 판단시각 기준으로, FX는 판단시각 기준 최대 15분과 포트폴리오 시각 기준 ±2분을 각각 검증합니다.
+
+성공 상태는 `ADVISORY_SCENARIO` 또는 실제 변경이 없는 `NO_ACTION`입니다. 성공한 `HOLD` 행에서만 0 수량이 의미를 가지며, 실패 상태 `RECOMMENDATION_NOT_GENERATED`의 수량은 null입니다. 모든 상태는 독립적으로 읽을 수 있는 `planning_snapshot`을 포함합니다. 결과에는 적용된 정책 한도와 각 필드의 출처가 `policy_constraints`로, 엔진 고정 한도가 `engine_safety_limits`로 분리되어 공개되며, 종목 식별 근거는 구조 일관성만 확인됐다는 provenance와 함께 표시됩니다. 모든 결과는 `execution_authorized=false`, `orders_submitted=false`, `requires_human_approval=true`, `non_executable=true`이고 브로커 주문 payload, 지정가, time-in-force를 만들지 않습니다. 파일 출력은 처음부터 `0600`인 임시 파일을 원자적으로 교체합니다.
 
 자연어 요청을 프로젝트 어드바이저리와 병렬 에이전트 토론 워크플로우로 연결하려면:
 
