@@ -10,6 +10,20 @@ from stocksnet.agent_prompt import (
 )
 
 
+def test_generated_prompts_are_portable_across_checkouts():
+    for request in (
+        "인텔 투자 의견 제시",
+        "AI 반도체 종목을 추천해주세요",
+        "내 포트폴리오 검토해줘",
+        "포트폴리오 리밸런싱하고 뭘 몇 주 사고팔지 알려줘",
+        "리밸런싱이 무엇인지 설명해 주세요",
+        "매월 포트폴리오 자동점검 설정해줘",
+    ):
+        prompt = build_codex_prompt(request, resolution=resolve_ticker(request, online=False))
+        assert "stocksnet 저장소" in prompt, request
+        assert "/Users/" not in prompt and "/home/" not in prompt, request
+
+
 def test_infer_ticker_from_korean_company_name():
     assert infer_ticker("인텔 투자 의견 제시") == "INTC.US"
 

@@ -1,22 +1,47 @@
 # stocksnet
 
-투자 리서치와 에이전트 투자 어드바이저리를 위한 로컬 데이터 도구 모음입니다. 주 사용 방식은 사람이 스크립트를 직접 실행하는 것이 아니라, 자연어로 에이전트에게 질의하면 에이전트가 이 저장소의 스크립트와 subagent를 실행해 증거를 수집하고 최종 자문을 종합하는 흐름입니다.
+주가, 공시, 뉴스, 거시 지표를 수집해 종목별로 정리하고, 각 판단에 어떤 자료를 썼는지 확인할 수 있는 개인 리서치 프로젝트입니다. 같은 소식이 여러 곳에 올라왔을 때 독립적인 근거가 몇 개인지, 분석 시점에 실제로 사용할 수 있던 자료가 무엇인지에 초점을 맞췄습니다.
 
-## 준비
+## 개발 배경
 
-다른 머신에서 처음 실행할 때는 코드와 subagent 정의가 레포에 포함되어 있으므로 별도 복사 작업은 필요 없습니다. 의존성 설치와 `.env` 작성 후 agent 설정만 검증하세요.
+예전에 직접 만든 Telegram 수집기를 참고해 금융 뉴스를 다른 데이터와 함께 분석하는 도구로 범위를 넓혔습니다. [TradingAgents](https://github.com/TauricResearch/TradingAgents)의 역할별 분석과 토론 방식을 참고했고, 자연어로 요구사항을 구체화하면서 코드와 테스트 구현의 상당 부분에 Codex를 활용했습니다.
+
+stocksnet에서는 한 번 수집한 자료를 여러 역할이 함께 검토합니다. 가격·재무·뉴스·거시 지표를 분석하는 역할 외에 데이터 품질과 포트폴리오 위험을 살피는 역할, 결론에 반대되는 근거를 찾는 역할을 뒀습니다. [역할별 설정](.codex/agents/)과 [분석 절차](docs/advisory-agent-architecture.md)에서 각 역할의 입력과 책임을 확인할 수 있습니다.
+
+## 같은 소식이 두 번 들어오면
+
+[중복 제거 테스트](tests/test_news_sources.py)에서는 EODHD에 올라온 NVIDIA 기사가 5분 뒤 Telegram에 같은 제목으로 재게시되는 상황을 가정합니다. 두 건을 별개의 출처로 세면 한 소식만으로도 여러 곳에서 확인한 것처럼 보일 수 있습니다. 이 예제에서 수집 경로는 둘이지만 집계 결과는 `mention_count=1`, `source_count=1`입니다.
+
+| 확인할 문제 | 처리 방식 | 검증 코드 |
+|---|---|---|
+| 분석 시점 이후의 가격이 섞이면 | 기준 시각을 넘긴 관측치를 제외합니다. | [가격과 기술 지표](tests/test_advisory.py) |
+| 출처를 확인하기 어려운 뉴스가 반복되면 | 모니터링 대상으로 남기고 매수·매도 방향 점수에는 반영하지 않습니다. | [뉴스 신뢰도](tests/test_news.py) |
+| 리밸런싱에 필요한 가격이 오래됐거나 환율이 잘못됐으면 | 조정 수량을 산출할 수 없다고 표시합니다. | [가격·환율 검증](tests/test_rebalancing.py) |
+
+개별 종목 리서치에서는 `NO_TRADE`를 유지합니다. 보유 수량을 조정하는 시나리오는 별도로 입력을 검증한 뒤 검토용으로만 제시합니다. 주문을 실행하는 기능은 없습니다.
+
+## API 키 없이 확인하기
+
+Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 저장소 루트에서 다음 명령으로 설정을 검증하고, 합성 데이터로 중복 제거 테스트를 실행할 수 있습니다.
 
 ```bash
-uv sync --dev
-cp .env.example .env
+uv sync --locked --dev
 uv run python scripts/setup_codex_agents.py --smoke
+uv run pytest -q tests/test_news_sources.py::test_discovery_dedupes_same_story_across_adapters
+uv run python scripts/agent_prompt.py "인텔 투자 의견 제시" --offline-symbol-resolution --print-resolution
 ```
+
+마지막 명령은 요청에서 종목을 식별하는 단계까지만 실행합니다. 위 예제에는 증권 계좌와 Telegram 로그인이 필요 없습니다.
+
+## 실제 데이터 연결
+
+사용할 데이터 소스만 골라 [.env.example](.env.example)을 참고해 프로젝트 루트의 `.env`에 설정합니다. 이미 설정한 파일이 있다면 그대로 사용하세요. API 키, 로그인 세션, 계좌 조회 결과는 로컬에 보관하고 커밋 전에 변경 파일을 확인하세요.
 
 `scripts/setup_codex_agents.py`는 `.codex/agents/`의 프로젝트 subagent 정의, `.agents/skills/`의 레포 스킬, 자연어 프롬프트 진입점을 검증합니다. API 키 작성, 데이터 공급자 권한, 토스 Open API IP 허용 목록 같은 운영 설정은 자동으로 변경하지 않습니다.
 
 포트폴리오 감시·드리프트·분기 검토와 리밸런싱 상담에는 레포에 포함된 `$stocksnet-portfolio-oversight` 스킬을 사용합니다. 이 스킬은 평범한 자연어 요청도 적절한 모드로 연결하고, 감시 빈도와 리밸런싱 판단 빈도를 분리합니다. 검증된 매수·매도 수량은 인간 검토용 시나리오일 뿐이며 주문을 만들거나 실행하지 않습니다.
 
-## 레포 포트폴리오 스킬
+## 포트폴리오 검토 요청 예시
 
 스킬의 기준 파일은 `.agents/skills/stocksnet-portfolio-oversight/SKILL.md`입니다. Codex에서 `$stocksnet-portfolio-oversight`를 명시하거나 `/skills`에서 선택할 수 있고, 자연어 요청이 설명과 일치하면 암묵적으로도 선택될 수 있습니다. 새 clone에서도 레포 안의 스킬이 함께 제공됩니다. 목록에 즉시 보이지 않으면 Codex를 다시 시작하세요.
 
@@ -39,7 +64,7 @@ $stocksnet-portfolio-oversight event-review로 NVDA 실적 발표 영향을 점�
 
 현재 분석 범위는 사용자가 제공한 상장증권 슬리브입니다. 현금, 외부 자산·부채, 세금, 거래비용은 현 소규모 포트폴리오 범위에서 제외합니다. 정확한 수량 계산에는 검증된 최신 보유수량, 출처와 시각이 있는 참조가격, 혼합통화 FX, 완전한 typed policy가 필요합니다. 입력 검증에 실패하면 `0주`가 아니라 `수량 미산출 / RECOMMENDATION_NOT_GENERATED`를 반환합니다.
 
-프로젝트 루트의 `.env`에는 필요한 데이터 소스 키를 채웁니다.
+### 환경변수 예시
 
 ```dotenv
 TOSS_API_KEY=...
@@ -57,7 +82,7 @@ TELEGRAM_PHONE=
 
 ## 에이전트 내부 도구
 
-아래 명령들은 사람이 매번 직접 실행하기 위한 절차가 아니라, 에이전트가 자연어 요청을 처리할 때 사용하는 재현 가능한 도구 표면입니다. 운영자는 보통 "인텔 투자 의견 제시"처럼 요청하고, 에이전트가 필요한 명령을 선택해 실행합니다.
+자연어 요청을 처리할 때 에이전트가 사용하는 명령입니다. 개별 데이터 소스의 응답이나 분석 결과를 점검할 때도 같은 명령을 실행할 수 있습니다.
 
 ## Toss 데이터 도구
 
@@ -153,7 +178,7 @@ uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd --fetch-fed --fed
 
 ## 자연어 투자 어드바이저리
 
-`TradingAgents`의 장점 중 구조화 출력, 데이터 품질 게이트, 역할별 evidence packet, 포트폴리오 리스크 게이트를 우선 반영한 read-only 어드바이저리 workflow가 있습니다. 자연어 요청이 들어오면 에이전트가 이 workflow를 실행해야 하며, 아래 CLI는 직접 실행 안내가 아니라 에이전트 내부 실행 경로입니다.
+[종목 분석 도구](scripts/advisor.py)는 시세, 재무, 뉴스, 거시 지표 등 요청한 자료를 종목별로 묶고, 누락된 항목과 데이터 품질 문제를 함께 기록합니다.
 
 ```bash
 uv run python scripts/advisor.py analyze AAPL.US --fetch-eodhd

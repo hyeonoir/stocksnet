@@ -416,7 +416,7 @@ def build_codex_prompt(
     if is_portfolio_schedule_request(request):
         return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet`의 `$stocksnet-portfolio-oversight`를 사용하는 명시적 scheduling 요청으로 처리한다. 이 경로는 티커 분석이나 현재 리밸런싱 수량 계산이 아니다.
+목표: 현재 stocksnet 저장소의 `$stocksnet-portfolio-oversight`를 사용하는 명시적 scheduling 요청으로 처리한다. 이 경로는 티커 분석이나 현재 리밸런싱 수량 계산이 아니다.
 
 1. `AGENTS.md`와 스킬의 scheduled-oversight 경계를 읽는다. 반복 작업은 read-only monitoring/review만 허용하며 정기 주문, 자동매매, 자동 리밸런싱은 만들지 않는다.
 2. 이 prompt generator 자체는 어떤 자동화도 생성하지 않는다. 실제 Codex 앱 scheduler 도구가 현재 컨텍스트에서 제공되고 사용자가 명시적으로 일정을 요청한 경우에만 그 도구로 `$stocksnet-portfolio-oversight` monitoring prompt를 등록한다. raw cron 지시나 우회 스케줄을 만들지 않는다.
@@ -432,7 +432,7 @@ def build_codex_prompt(
         )
         return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet`의 `$stocksnet-portfolio-oversight`를 `rebalance-consult`로 실행해 무엇을 얼마나 조정할지 인간 승인용 비실행 자문 시나리오를 만든다. 사용자가 모드명, 정책 스키마, CLI를 몰라도 요청 의도를 이 경로로 해석한다. 월간·분기 등 cadence가 포함되어도 이번 실행은 한 번의 현재 자문 시나리오일 뿐이며 반복 자동매매나 자동화 생성 권한이 아니다. 브로커 주문은 제출·준비·내보내기·수정·취소하지 않는다.
+목표: 현재 stocksnet 저장소의 `$stocksnet-portfolio-oversight`를 `rebalance-consult`로 실행해 무엇을 얼마나 조정할지 인간 승인용 비실행 자문 시나리오를 만든다. 사용자가 모드명, 정책 스키마, CLI를 몰라도 요청 의도를 이 경로로 해석한다. 월간·분기 등 cadence가 포함되어도 이번 실행은 한 번의 현재 자문 시나리오일 뿐이며 반복 자동매매나 자동화 생성 권한이 아니다. 브로커 주문은 제출·준비·내보내기·수정·취소하지 않는다.
 
 1. `AGENTS.md`, 스킬의 `SKILL.md`, `references/rebalance-consult.md`, 관련 운영 문서를 읽는다. 사용자의 원문 제약을 우선한다.
 
@@ -483,7 +483,7 @@ positive proposed addition이 하나라도 있으면 별도 `--instrument-identi
         ):
             return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet`의 `$stocksnet-portfolio-oversight`를 사용해 포트폴리오 리밸런싱의 개념이나 적절한 점검 주기를 설명한다. 이것은 수량 계산이나 리밸런싱 실행 요청이 아니다.
+목표: 현재 stocksnet 저장소의 `$stocksnet-portfolio-oversight`를 사용해 포트폴리오 리밸런싱의 개념이나 적절한 점검 주기를 설명한다. 이것은 수량 계산이나 리밸런싱 실행 요청이 아니다.
 
 1. 티커를 해소하거나 포트폴리오, 시세, FX, 뉴스 API를 호출하지 않는다. 사용자가 단순 설명이나 빈도 조언을 받기 위해 계좌 정보를 제공할 필요는 없다.
 2. 장기 포트폴리오의 기본 운영 모델인 daily exception monitoring, monthly drift review, quarterly specialist review, event-driven escalation을 구분한다. 개장 시각 모니터링과 실제 거래 빈도를 동일시하지 않는다.
@@ -492,7 +492,7 @@ positive proposed addition이 하나라도 있으면 별도 `--instrument-identi
 
         return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet`의 `$stocksnet-portfolio-oversight`를 사용해 현재 포트폴리오의 보유내역, 성과, 상태 또는 모니터링 결과를 검토한다. 이것은 리밸런싱 수량 요청이 아니므로 티커 해소나 `scripts/rebalance.py` 계산으로 우회하지 않는다.
+목표: 현재 stocksnet 저장소의 `$stocksnet-portfolio-oversight`를 사용해 현재 포트폴리오의 보유내역, 성과, 상태 또는 모니터링 결과를 검토한다. 이것은 리밸런싱 수량 요청이 아니므로 티커 해소나 `scripts/rebalance.py` 계산으로 우회하지 않는다.
 
 1. `AGENTS.md`와 스킬에서 가장 작은 monitoring/review mode를 고른다. 로컬 연동이 가능하면 필요한 포트폴리오 데이터만 read-only로 가져오고, private payload는 ignored owner-only run path에 보관하며 답변에 원문 전체를 노출하지 않는다.
 2. 수익률이나 상태 판단에 필요한 로컬 결정론적 workflow를 직접 실행한다. 사용자에게 명령 목록만 넘기지 않는다. 누락 API와 오래된 데이터는 coverage/freshness limit로 밝힌다.
@@ -542,7 +542,7 @@ uv run python scripts/agent_prompt.py {shell_request} --print-resolution
     if resolved_resolution.method == "discovery_request" and not ticker:
         return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 source-driven 종목 discovery와 후속 read-only 투자 의견을 제시한다. 이 요청은 단일 티커 분석이 아니다. `AI` 같은 테마 단어를 `AI.US` 티커로 오인하지 않는다. 주문 실행은 금지한다.
+목표: 현재 stocksnet 저장소의 도구로 source-driven 종목 discovery와 후속 read-only 투자 의견을 제시한다. 이 요청은 단일 티커 분석이 아니다. `AI` 같은 테마 단어를 `AI.US` 티커로 오인하지 않는다. 주문 실행은 금지한다.
 
 1. 저장소 지침과 문서를 확인한다:
    - AGENTS.md
@@ -580,7 +580,7 @@ uv run python scripts/advisor.py analyze TICKER.US \\
 6. 마지막에 portfolio_cio_quant 또는 메인 에이전트가 후보별 research rating/confidence를 종합한다. 이 discovery 경로는 종목 리서치이므로 모든 후보의 action은 `no_trade`, trade gate는 `NO_TRADE`, position delta와 max position은 null이어야 한다. 포트폴리오 수량 자문은 별도의 `rebalance-consult`와 결정론적 feasibility 경로에서만 수행한다. 후보를 왜 검토 또는 제외했는지, 출처, 실패한 소스의 영향, 반대 근거, 데이터 공백, `requires_human_approval=true`를 기록한다."""
     return f"""사용자 요청: {request}
 
-목표: `/Users/hyeon/projects/stocksnet` 프로젝트를 fully utilize해서 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다. 인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청하므로, 실행 가능한 로컬 workflow는 에이전트가 직접 실행하고 결과를 해석한다. 명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다.
+목표: 현재 stocksnet 저장소의 도구로 {target}에 대한 read-only 투자 의견을 제시한다. 주문 실행은 금지한다. 인간 사용자는 보통 스크립트를 직접 실행하지 않고 자연어로 요청하므로, 실행 가능한 로컬 workflow는 에이전트가 직접 실행하고 결과를 해석한다. 명령 목록만 사용자에게 넘기는 방식으로 끝내지 않는다.
 
 0. 티커를 먼저 확정한다:
    {resolution_step}

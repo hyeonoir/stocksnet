@@ -4,6 +4,14 @@ data/
 .pytest_cache/
 .ruff_cache/
 .env
+.env.*
+!.env.example
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+*.pem
+*.key
 __pycache__/
 *.py[cod]
 *.egg-info/
